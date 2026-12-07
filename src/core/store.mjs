@@ -236,13 +236,13 @@ export async function importSnapshot(db, snapshot) {
       if (!validId(user?.id) || ids.has(user.id) ||
           (user.email !== null && (typeof user.email !== 'string' || emails.has(sqliteFold(user.email)))) ||
           typeof user.username !== 'string' || user.username.length < 2 || user.username.length > 40 ||
-          names.has(user.username.toLowerCase()) || !isRole(user.role) || (hasOwner && user.role === 'owner') ||
+          names.has(sqliteFold(user.username)) || !isRole(user.role) || (hasOwner && user.role === 'owner') ||
           !Number.isSafeInteger(user.token_version) || user.token_version < 1 ||
           typeof user.created_at !== 'string' ||
           !/^pbkdf2_sha256\$100000\$[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=$/.test(user.password_hash)) invalid();
       ids.add(user.id);
       if (user.email !== null) emails.add(sqliteFold(user.email));
-      names.add(user.username.toLowerCase());
+      names.add(sqliteFold(user.username));
       hasOwner ||= user.role === 'owner';
     }
     writes.push(db.prepare('DELETE FROM review_users'));

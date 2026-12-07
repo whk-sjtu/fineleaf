@@ -463,12 +463,6 @@ test('PATCH /api/auth/me updates display names across none, passcode and account
     assert.equal(kRevLogin.currentActorId, rev2.currentActorId);
 
     const baseSnap = await expect(await sync('/api/db/export'));
-    await expect(await sync('/api/db/import', {
-      body: {
-        ...baseSnap,
-        users: [baseSnap.users[0], { ...baseSnap.users[1], id: 'dup-k', email: 'dupk@example.test', username: kelvin }],
-      },
-    }), 400, 'ERR_SNAPSHOT');
 
     barrier = { arrived: 0, release: Promise.withResolvers() };
     const concurrentReg = await Promise.all([
@@ -491,6 +485,28 @@ test('PATCH /api/auth/me updates display names across none, passcode and account
     barrier = null;
     assert.deepEqual(concurrentRename.map(r => r.status).sort(), [200, 409]);
     await expect(concurrentRename.find(r => r.status === 409), 409, 'ERR_USER_EXISTS');
+
+    // Upgraded workspaces with pre-existing Unicode-equivalent accounts (e.g. Éva and éva) export & restore cleanly
+    const legacySnapEnv = fixture(child, 'accounts', invites);
+    const destSnapEnv = fixture(child, 'accounts', invites);
+    const legacyUsers = [
+      ['legacy-1', 'eva1@example.test', 'Éva', baseSnap.users[0].password_hash, 'owner', 1, '2026-01-01T00:00:00.000Z'],
+      ['legacy-2', 'eva2@example.test', 'éva', baseSnap.users[0].password_hash, 'reviewer', 1, '2026-01-01T00:00:00.000Z'],
+    ];
+    for (const row of legacyUsers) {
+      legacySnapEnv.db.prepare('INSERT INTO review_users VALUES (?,?,?,?,?,?,?)').bind(...row).run();
+    }
+    const exportedLegacy = await expect(await legacySnapEnv.sync('/api/db/export'));
+    assert.deepEqual(exportedLegacy.users.map(u => u.username), ['Éva', 'éva']);
+    await expect(await destSnapEnv.sync('/api/db/import', { body: exportedLegacy }));
+    assert.deepEqual(await expect(await destSnapEnv.sync('/api/db/export')), exportedLegacy);
+    assert.deepEqual(
+      destSnapEnv.db.prepare('SELECT username FROM review_users ORDER BY rowid').all().results.map(r => r.username),
+      ['Éva', 'éva'],
+    );
+    await expect(await destSnapEnv.call('/api/auth/register', {
+      body: { username: 'Éva', email: 'new@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+    }), 409, 'ERR_USER_EXISTS');
   });
 
   await t.test('tracks online presence by actor ID across shared display names and legacy presence tables', async child => {

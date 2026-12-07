@@ -1235,6 +1235,7 @@ try {
         });
       });
 
+      const initialToken = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.token);
       const guestRefreshDone = page.waitForResponse(response => response.request().method() === 'POST' &&
         new URL(response.url()).pathname === '/api/auth/guest' && response.status() === 200);
       await openUserMenu(page);
@@ -1245,6 +1246,10 @@ try {
         await page.locator('#name-save').click();
         await renameStarted.promise;
         await guestRefreshDone;
+        await page.waitForFunction(prev => {
+          const token = JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.token;
+          return Boolean(token && token !== prev);
+        }, initialToken);
       } finally {
         releaseRename401.resolve();
       }
@@ -1260,15 +1265,16 @@ try {
       const pollReady = Promise.withResolvers();
       const releasePoll = Promise.withResolvers();
       let interceptedPoll = false;
+      let interceptedPollRequest = null;
       await page.route('**/api/state', async route => {
         if (interceptedPoll || route.request().method() !== 'GET') return route.fallback();
         interceptedPoll = true;
+        interceptedPollRequest = route.request();
         const response = await route.fetch();
         pollReady.resolve(response.status());
         await releasePoll.promise;
         await route.fulfill({ response });
       });
-      const delayedPollDelivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
       try {
         assert.equal(await pollReady.promise, 200);
         await openUserMenu(page);
@@ -1279,11 +1285,14 @@ try {
         await page.locator('#name-dialog').waitFor({state:'hidden'});
         await textIs(page, '#user-name-label', 'Ada Kept');
       } finally {
+        const delayedPollDelivered = interceptedPollRequest
+          ? page.waitForResponse(response => response.request() === interceptedPollRequest)
+          : null;
         releasePoll.resolve();
+        if (delayedPollDelivered) await (await delayedPollDelivered).finished();
       }
-      await (await delayedPollDelivered).finished();
       await page.unroute('**/api/state');
-      await page.waitForTimeout(50);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await textIs(page, '#user-name-label', 'Ada Kept');
       const storedUser = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.currentUser);
       assert.equal(storedUser, 'Ada Kept');

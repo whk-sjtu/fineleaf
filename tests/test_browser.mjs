@@ -193,6 +193,79 @@ async function checkAvatarParity(locatorA, locatorB, label) {
   assert.deepEqual(a, b, `${label}: avatar style mismatch`);
 }
 
+async function checkSuggestionHeaderRow(page, commentId, acceptSource, { checkNoTruncate = false, label = '' } = {}) {
+  const card = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
+  await card.locator('.cc-title').click();
+  const acceptBtn = card.locator(`[data-accept-source="${acceptSource}"]`);
+  await acceptBtn.waitFor({state:'visible'});
+  await acceptBtn.scrollIntoViewIfNeeded();
+
+  async function measure() {
+    return page.evaluate(({commentId, acceptSource}) => {
+      const cardEl = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"]`);
+      const btn = cardEl?.querySelector(`[data-accept-source="${CSS.escape(acceptSource)}"]`);
+      const head = btn?.closest('.cc-sug-head');
+      const span = head?.querySelector(':scope > span');
+      const copy = head?.querySelector('[data-copy-text]');
+      if (!head || !span || !copy || !btn) return null;
+      return {
+        headBox: head.getBoundingClientRect(),
+        spanBox: span.getBoundingClientRect(),
+        copyBox: copy.getBoundingClientRect(),
+        acceptBox: btn.getBoundingClientRect(),
+        spanScrollW: span.scrollWidth,
+        spanClientW: span.clientWidth,
+        acceptText: btn.innerText.trim(),
+      };
+    }, {commentId, acceptSource});
+  }
+
+  function assertSingleRow(m, phase) {
+    assert.ok(m, `${label} (${phase}): missing .cc-sug-head elements`);
+    const spanMidY = m.spanBox.y + m.spanBox.height / 2;
+    const copyMidY = m.copyBox.y + m.copyBox.height / 2;
+    const acceptMidY = m.acceptBox.y + m.acceptBox.height / 2;
+    assert.ok(Math.abs(copyMidY - spanMidY) <= 2,
+      `${label} (${phase}): Copy button wrapped to another row (${copyMidY} vs ${spanMidY})`);
+    assert.ok(Math.abs(acceptMidY - spanMidY) <= 2,
+      `${label} (${phase}): Accept/Undo button wrapped to another row (${acceptMidY} vs ${spanMidY})`);
+    if (checkNoTruncate) {
+      assert.ok(m.spanScrollW <= m.spanClientW + 1,
+        `${label} (${phase}): label truncated (${m.spanScrollW} > ${m.spanClientW})`);
+    }
+  }
+
+  const before = await measure();
+  assertSingleRow(before, 'before');
+
+  await acceptBtn.click();
+  await page.waitForFunction(({commentId, acceptSource, prev}) => {
+    if (document.querySelector('.comment-card[aria-busy="true"]')) return false;
+    const btn = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"] [data-accept-source="${CSS.escape(acceptSource)}"]`);
+    return btn && btn.innerText.trim() !== prev;
+  }, {commentId, acceptSource, prev: before.acceptText});
+
+  const after = await measure();
+  assertSingleRow(after, 'after');
+  assert.ok(Math.abs(after.headBox.height - before.headBox.height) <= 1,
+    `${label}: header height jumped (${before.headBox.height} -> ${after.headBox.height})`);
+  assert.ok(Math.abs((after.copyBox.y - after.headBox.y) - (before.copyBox.y - before.headBox.y)) <= 1,
+    `${label}: Copy button shifted vertically`);
+  assert.ok(Math.abs((after.acceptBox.y - after.headBox.y) - (before.acceptBox.y - before.headBox.y)) <= 1,
+    `${label}: Accept/Undo button shifted vertically`);
+  assert.ok(Math.abs(after.copyBox.x - before.copyBox.x) <= 1,
+    `${label}: Copy button shifted horizontally (${before.copyBox.x} -> ${after.copyBox.x})`);
+  assert.ok(Math.abs(after.acceptBox.width - before.acceptBox.width) <= 0.5,
+    `${label}: Accept/Undo width mismatch (${before.acceptBox.width} vs ${after.acceptBox.width})`);
+
+  await card.locator(`[data-accept-source="${acceptSource}"]`).click();
+  await page.waitForFunction(({commentId, acceptSource, expected}) => {
+    if (document.querySelector('.comment-card[aria-busy="true"]')) return false;
+    const btn = document.querySelector(`.comment-card[data-comment-id="${CSS.escape(commentId)}"] [data-accept-source="${CSS.escape(acceptSource)}"]`);
+    return btn && btn.innerText.trim() === expected;
+  }, {commentId, acceptSource, expected: before.acceptText});
+}
+
 async function checkFavicon(page) {
   await countIs(page, 'link[rel="icon"][type="image/svg+xml"][href="./favicon.svg"]', 1);
   const url = new URL('./favicon.svg', page.url()).href;
@@ -1600,6 +1673,23 @@ try {
         `ZH Accept/Undo width mismatch: ${zhAcceptBox.width} vs ${zhUndoBox.width}`);
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-notes', 'Notes');
+
+      // Single-row .cc-sug-head and zero button jump on nested replies (d-attn-1) and equation (d-eq-1) in EN & ZH
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
       const anchored = await page.evaluate(key => {
         const state = JSON.parse(localStorage.getItem(key));
         return state.comments.filter(comment => comment.anchorStatus === 'orphaned' ||
@@ -1669,6 +1759,23 @@ try {
       await page.locator('#btn-copy-accepted').click();
       assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Attention Is All You Need · 已接受的修改/);
       await page.locator('#history-close').click();
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
+
+      // Single-row .cc-sug-head and zero button jump on nested replies (d-attn-1) and equation (d-eq-1) in EN & ZH
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 EN r-eq-1'});
+      await page.locator('#btn-lang').click();
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-3'});
+      await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-attn-1'});
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+      await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+      await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+      await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate:true, label:'demo 1440x900 ZH r-eq-1'});
       await page.locator('#btn-lang').click();
       await textIs(page, '#btn-toggle-notes', 'Notes');
       await page.locator('#demo-reset-btn').click();
@@ -1752,6 +1859,24 @@ try {
           for (const selector of panes) await visible(page, selector);
           await visible(page, '#pdf-pages canvas');
           await visible(page, '#pdf-pages .pdf-highlight');
+          if (width === 1280 || width === 1024) {
+            const checkNoTruncate = width === 1280;
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-3`});
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-1`});
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+            await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+            await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate, label:`demo ${width}x${height} EN r-eq-1`});
+            await page.locator('#btn-lang').click();
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate, label:`demo ${width}x${height} ZH r-attn-3`});
+            await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate, label:`demo ${width}x${height} ZH r-attn-1`});
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"]').click();
+            await page.locator('.comment-card[data-comment-id="d-attn-1"] [data-accept-source="r-attn-3"].is-on').waitFor();
+            await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
+            await checkSuggestionHeaderRow(page, 'd-eq-1', 'r-eq-1', {checkNoTruncate, label:`demo ${width}x${height} ZH r-eq-1`});
+            await page.locator('#btn-lang').click();
+            await textIs(page, '#btn-toggle-notes', 'Notes');
+          }
         } else {
           await visible(page, '#btn-mobile-comments');
           await page.locator('#btn-mobile-comments').click();

@@ -1084,7 +1084,7 @@ mark.ann-mark.is-active,
   border: 1px solid var(--border);
   border-left: 3.5px solid #f59e0b;
   border-radius: var(--radius);
-  padding: 11px 12px;
+  padding: 10px 11px;
   box-shadow: var(--shadow-sm);
   transition: box-shadow var(--motion), border-color var(--motion), background-color var(--motion);
   cursor: pointer;
@@ -1206,7 +1206,7 @@ mark.ann-mark.is-active,
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 8px;
-  padding: 8px 9px;
+  padding: 7px 8px;
   margin-bottom: 8px;
 }
 .cc-suggestion.is-active-source {
@@ -1219,13 +1219,27 @@ mark.ann-mark.is-active,
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
   font-size: 11px;
   font-weight: 700;
   color: #166534;
   margin-bottom: 4px;
 }
+.cc-sug-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .cc-suggestion.is-delete .cc-sug-head { color: #b91c1c; }
-.cc-sug-btns { display: inline-flex; align-items: center; gap: 4px; }
+.cc-sug-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
 .cc-sug-text {
   font-family: var(--font-serif);
   font-size: 12.2px;
@@ -1237,23 +1251,25 @@ mark.ann-mark.is-active,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   border: 1px solid #86efac;
   background: #fff;
   color: #166534;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 5px;
   cursor: pointer;
 }
 .mini-btn[data-accept-source] {
-  min-width: 6em;
+  min-width: 5.5em;
   box-sizing: border-box;
   text-align: center;
   white-space: nowrap;
 }
 :lang(zh-CN) .mini-btn[data-accept-source] {
-  min-width: 4.4em;
+  min-width: 4.2em;
 }
 .mini-btn:hover { background: #dcfce7; }
 .mini-btn.is-on { background: var(--accept); border-color: var(--accept); color: #fff; }
@@ -1298,7 +1314,7 @@ mark.ann-mark.is-active,
   background: var(--bg-subtle);
   border: 1px solid #ecece7;
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 7px 8px;
   font-size: 12px;
 }
 .reply-head {
@@ -2213,4 +2229,4 @@ mark.ann-mark.is-active,
 .margin-header { flex-wrap: wrap; }
 .margin-summary { margin-inline-start: auto; }
 .comment-card { overflow-wrap: anywhere; }
-.cc-head, .cc-sug-head, .cc-sug-btns, .reply-head { flex-wrap: wrap; }
+.cc-head, .reply-head { flex-wrap: wrap; }

@@ -561,6 +561,20 @@ async function checkPaperStructure(page) {
   }
   assert.ok(await page.locator('#table-2 .partial-rule').count(), 'Table 2 must have a partial rule.');
 
+  await page.evaluate(() => document.fonts.ready);
+  const serifInfo = await page.evaluate(() => {
+    const p = document.querySelector('#paper-body .paper-p');
+    const loadedSerif = [...document.fonts]
+      .filter(f => f.family.replace(/^['"]|['"]$/g, '') === 'Source Serif 4' && f.status === 'loaded')
+      .map(f => `${f.style}:${f.weight}`);
+    return {
+      computed: p ? getComputedStyle(p).fontFamily : '',
+      loadedSerif,
+    };
+  });
+  assert.ok(serifInfo.computed.includes('Source Serif 4'), `Expected Source Serif 4 in paper fontFamily: ${serifInfo.computed}`);
+  assert.ok(serifInfo.loadedSerif.length > 0, `Expected Source Serif 4 font face loaded: ${JSON.stringify(serifInfo)}`);
+
   const order = await page.evaluate(() => {
     const refs = document.querySelector('#paper-references');
     const appendix = document.querySelector('#sec-attention-visualizations');

@@ -1440,6 +1440,20 @@
         }
       ]
     },
+    "references": {
+      "type": "references",
+      "regions": [
+        {
+          "page": 10,
+          "rect": [
+            0.176471,
+            0.754141,
+            0.267228,
+            0.767712
+          ]
+        }
+      ]
+    },
     "sec-attention-visualizations": {
       "type": "section",
       "regions": [
@@ -1499,5 +1513,5 @@
   },
   "unmatched": [],
   "hash": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
-  "paperHash": "ddf1f751b63360e26f532238c8ef99cbac1dd43e35b4839a20dabd525fdcfdad"
+  "paperHash": "a15fe0ff9e4580056b4cdcb67f245f57db0dffb0cba4149ddb8fc6dab7a79cd4"
 }

@@ -928,11 +928,14 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     try {
       const data = await api('./api/admin/users');
       if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
-      usersData = data.users || [];
+      const fetched = data.users || [];
+      const fetchedIds = new Set(fetched.map(item => item.id));
+      usersData = [...fetched, ...usersData.filter(item => !fetchedIds.has(item.id))];
       renderUsersList();
     } catch (error) {
       if (auth === session && generation === usersGeneration && usersDialog.open) {
-        usersList.replaceChildren();
+        if (usersData.length) renderUsersList();
+        else usersList.replaceChildren();
         showUsersError(error.code || 'ERR_INTERNAL');
       }
     }
@@ -956,7 +959,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         body: JSON.stringify({ username, ...(email ? { email } : {}), password, role }),
       });
       if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
-      if (result.user) usersData = [...usersData, result.user];
+      if (result.user) {
+        usersData = [...usersData.filter(item => item.id !== result.user.id), result.user];
+      }
       usersAddForm.reset();
       $('users-new-role').value = 'reviewer';
       usersRowPanel = null;

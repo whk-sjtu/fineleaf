@@ -1577,6 +1577,43 @@ try {
       await page.unroute(addUsersRoute);
       await page.locator('#users-close').click();
 
+      // Delayed stale GET /api/admin/users preserves an account created by POST while GET was pending
+      const staleGetReady = Promise.withResolvers();
+      const staleGetRelease = Promise.withResolvers();
+      let staleGetIntercepted = false;
+      await page.route(addUsersRoute, async route => {
+        if (route.request().method() !== 'GET' || staleGetIntercepted) return route.fallback();
+        staleGetIntercepted = true;
+        const response = await route.fetch();
+        staleGetReady.resolve(response.status());
+        await staleGetRelease.promise;
+        await route.fulfill({response});
+      });
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      const delayedGetDelivered = page.waitForResponse(response => response.request().method() === 'GET' &&
+        new URL(response.url()).pathname === '/api/admin/users');
+      try {
+        assert.equal(await staleGetReady.promise, 200);
+        await page.locator('#users-new-username').fill('Delayed Get Reviewer');
+        await page.locator('#users-new-email').fill('delayedget@example.test');
+        await page.locator('#users-new-password').fill(randomUUID());
+        await page.locator('#users-new-role').selectOption('reviewer');
+        await page.locator('#users-add-submit').click();
+        const delayedRow = page.locator('#users-list .user-row').filter({hasText:'Delayed Get Reviewer'});
+        await delayedRow.waitFor();
+      } finally {
+        staleGetRelease.resolve();
+      }
+      await (await delayedGetDelivered).finished();
+      await page.unroute(addUsersRoute);
+      await ownerRow.waitFor();
+      const delayedRowAfterGet = page.locator('#users-list .user-row').filter({hasText:'Delayed Get Reviewer'});
+      await delayedRowAfterGet.waitFor();
+      assert.equal(await delayedRowAfterGet.count(), 1);
+      await page.locator('#users-close').click();
+
       // In-flight GET /api/admin/users aborted cleanly on sign-out without leaking account DOM
       const usersRoute = '**/api/admin/users';
       const usersReady = Promise.withResolvers();

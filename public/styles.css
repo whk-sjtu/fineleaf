@@ -1170,7 +1170,7 @@ mark.ann-mark.is-active,
 .avatar-ai[data-provider="cursor"] { background: #f4f4f5; color: #18181b; border-color: #d4d4d8; }
 .avatar-ai[data-provider="copilot"] { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
 .avatar-ai[data-provider="generic"] { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
-.cc-tags { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.cc-tags { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .pill { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px; }
 .pill-cat { background: #f3f4f6; color: #4b5563; font-weight: 500; }
 .pill-accepted { background: #dcfce7; color: #166534; }
@@ -1234,6 +1234,9 @@ mark.ann-mark.is-active,
   white-space: pre-wrap;
 }
 .mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid #86efac;
   background: #fff;
   color: #166534;
@@ -1242,6 +1245,15 @@ mark.ann-mark.is-active,
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
+}
+.mini-btn[data-accept-source] {
+  min-width: 6em;
+  box-sizing: border-box;
+  text-align: center;
+  white-space: nowrap;
+}
+:lang(zh-CN) .mini-btn[data-accept-source] {
+  min-width: 4.4em;
 }
 .mini-btn:hover { background: #dcfce7; }
 .mini-btn.is-on { background: var(--accept); border-color: var(--accept); color: #fff; }

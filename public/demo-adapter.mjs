@@ -2,12 +2,30 @@ import { InputError, json, readBody, sha256 } from './core/http.mjs';
 import { demoFlush, isActiveFlush } from './core/flushes.mjs';
 import { mutate } from './core/mutate.mjs';
 import { paperBlocks } from './core/paper.mjs';
-import { identity } from './core/roles.mjs';
+import { canManageWorkspace, formatShareFragment, identity, isRole } from './core/roles.mjs';
 import { checkOverlap } from './core/sync.mjs';
 
 const storageKey = 'fineleaf_demo_state_v2';
 const defaultUser = 'You';
-const demoUser = username => ({username, role:'owner', actorId:'demo'});
+const defaultRole = 'owner';
+const demoPasscodes = Object.freeze({
+  'demo-owner': 'owner',
+  'demo-author': 'author',
+  'demo-reviewer': 'reviewer',
+});
+const demoCollaborators = Object.freeze([
+  { name: 'Alice', role: 'author' },
+  { name: 'Bob', role: 'reviewer' },
+]);
+const demoActorId = role => (role === 'owner' ? 'demo' : 'demo-' + role);
+const demoUser = (username, role = defaultRole) => ({ username, role, actorId: demoActorId(role) });
+
+function demoFlushView(flush, details) {
+  if (!flush) return null;
+  if (details) return flush;
+  const { id, status, requestedAt, requestedBy, claimedAt, claimedBy, finishedAt, baseVersion } = flush;
+  return { id, status, requestedAt, requestedBy, claimedAt, claimedBy, finishedAt, baseVersion };
+}
 
 async function asset(path, options) {
   const response = await fetch(new URL(path, import.meta.url), options);
@@ -19,7 +37,7 @@ async function loadSeed() {
   const text = await (await asset('./demo_threads.json', {cache: 'reload'})).text();
   const seedHash = await sha256(text);
   const { version, comments, history = [] } = JSON.parse(text);
-  return { version, comments, history, flushes: [], username: defaultUser, seedHash };
+  return { version, comments, history, flushes: [], username: defaultUser, role: defaultRole, seedHash };
 }
 
 let seed;
@@ -38,7 +56,8 @@ async function readState() {
     try {
       const state = JSON.parse(stored);
       if (state?.seedHash === currentSeed.seedHash && Number.isSafeInteger(state.version) && Array.isArray(state.comments) &&
-          Array.isArray(state.history) && Array.isArray(state.flushes) && typeof state.username === 'string') return state;
+          Array.isArray(state.history) && Array.isArray(state.flushes) && typeof state.username === 'string' &&
+          isRole(state.role)) return state;
     } catch {}
   }
   const fresh = structuredClone(currentSeed);
@@ -80,18 +99,40 @@ async function handle(request, pathname) {
   const { method } = request;
   const { source, paper, hash } = await getPaper();
   if (pathname === '/api/config' && method === 'GET') {
-    return json({ok: true, appName: 'Fineleaf', authMode: 'none', allowSignup: false, inviteRequired: false,
+    return json({ok: true, appName: 'Fineleaf', authMode: 'passcode', allowSignup: false, inviteRequired: false,
       defaultUser, defaultLang: 'en', paperTitle: paper.title});
   }
-  if (['/api/auth/guest', '/api/auth/login'].includes(pathname) && method === 'POST') {
+  if (pathname === '/api/auth/guest' && method === 'POST') {
     const body = request.body ? await readBody(request, 8192) : {};
     return serialize(async () => {
       const state = await readState();
       const username = typeof body.username === 'string' ? body.username.trim().slice(0, 40) : '';
       if (/[\p{Cc}]/u.test(username)) throw new InputError('ERR_USERNAME', 'Invalid display name');
-      state.username = username || state.username;
+      state.username = username || state.username || defaultUser;
+      state.role = isRole(state.role) ? state.role : defaultRole;
       saveState(state);
-      return json({ok: true, token: 'demo', tokenType: 'Bearer', ...identity(demoUser(state.username)), authMode: 'none'});
+      return json({
+        ok: true, token: 'demo', tokenType: 'Bearer',
+        ...identity(demoUser(state.username, state.role)), authMode: 'passcode',
+      });
+    });
+  }
+  if (pathname === '/api/auth/login' && method === 'POST') {
+    const body = request.body ? await readBody(request, 8192) : {};
+    const username = typeof body.username === 'string' ? body.username.trim().slice(0, 40) : '';
+    if (!username || /[\p{Cc}]/u.test(username)) throw new InputError('ERR_USERNAME', 'Enter a display name');
+    const passcode = typeof body.passcode === 'string' ? body.passcode : '';
+    if (!Object.hasOwn(demoPasscodes, passcode)) throw new InputError('ERR_PASSCODE', 'The passcode is incorrect', 401);
+    const role = demoPasscodes[passcode];
+    return serialize(async () => {
+      const state = await readState();
+      state.username = username;
+      state.role = role;
+      saveState(state);
+      return json({
+        ok: true, token: 'demo', tokenType: 'Bearer',
+        ...identity(demoUser(username, role)), authMode: 'passcode',
+      });
     });
   }
   if (pathname === '/api/auth/register' && method === 'POST') {
@@ -100,7 +141,6 @@ async function handle(request, pathname) {
   if (pathname === '/api/paper' && method === 'GET') {
     return new Response(source, {headers: {'Content-Type': 'application/json', 'X-Paper-Hash': hash}});
   }
-  if (method === 'GET' && pathname === '/api/admin/share-links') return json({ok: true, links: []});
   if (['GET', 'HEAD'].includes(method)) {
     if (pathname === '/api/pdf/map') return method === 'GET' ? json(await fetchPdfMap()) : new Response();
     if (pathname === '/api/pdf') {
@@ -112,15 +152,38 @@ async function handle(request, pathname) {
   const read = method === 'GET';
   const work = async () => {
     const state = await readState();
-    const user = demoUser(state.username);
+    const user = demoUser(state.username, state.role);
+    const isOwner = canManageWorkspace(user.role);
+    if (/^\/api\/(admin|sync)\//.test(pathname) && !isOwner) {
+      throw new InputError('ERR_FORBIDDEN', 'Workspace owner access is required', 403);
+    }
+    if (read && pathname === '/api/admin/share-links') {
+      return json({
+        ok: true,
+        links: [
+          { role: 'author', fragment: formatShareFragment('demo-author') },
+          { role: 'reviewer', fragment: formatShareFragment('demo-reviewer') },
+        ],
+      });
+    }
     if (read && ['/api/state', '/api/comments'].includes(pathname)) {
+      const onlineUsers = [{ name: user.username, role: user.role }];
+      for (const collaborator of demoCollaborators) {
+        if (!onlineUsers.some(entry => entry.name === collaborator.name)) onlineUsers.push(collaborator);
+      }
       return json({ok: true, version: state.version, paperHash: hash, comments: state.comments,
-        activeFlush: state.flushes.find(isActiveFlush) ?? null,
-        lastFlush: state.flushes.find(flush => !isActiveFlush(flush)) ?? null,
-        onlineUsers: [...new Set([state.username, 'Alice', 'Bob'])], ...identity(user)});
+        activeFlush: demoFlushView(state.flushes.find(isActiveFlush), isOwner),
+        lastFlush: demoFlushView(state.flushes.find(flush => !isActiveFlush(flush)), isOwner),
+        onlineUsers, ...identity(user)});
     }
     if (read && pathname === '/api/history') return json({ok: true, entries: state.history});
     if (/^\/api\/(sync\/)?flushes(?:\/|$)/.test(pathname)) {
+      if (!read && !isOwner) {
+        throw new InputError('ERR_FORBIDDEN', 'Workspace owner access is required', 403);
+      }
+      if (read && pathname === '/api/flushes' && !isOwner) {
+        return json({ok: true, flushes: state.flushes.slice(0, 20).map(flush => demoFlushView(flush, false))});
+      }
       const body = method === 'POST' && request.body ? await readBody(request, 16_384) : {};
       const result = demoFlush(state, method, pathname, user, body);
       if (result) {

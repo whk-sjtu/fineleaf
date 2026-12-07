@@ -1172,16 +1172,34 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       });
   }
 
+  function normalizePresenceEntry(entry) {
+    if (typeof entry === 'string') return { name: entry, role: '' };
+    if (entry && typeof entry.name === 'string') {
+      return { name: entry.name, role: typeof entry.role === 'string' ? entry.role : '' };
+    }
+    return null;
+  }
+
   function renderPresence(users = []) {
-    const others = users.filter(name => name && name !== auth?.currentUser);
-    if (others.length === onlineUsers.length && others.every((name, i) => name === onlineUsers[i])) return;
+    const others = users
+      .map(normalizePresenceEntry)
+      .filter(entry => entry && entry.name && entry.name !== auth?.currentUser);
+    if (others.length === onlineUsers.length &&
+        others.every((entry, i) => entry.name === onlineUsers[i].name && entry.role === onlineUsers[i].role)) return;
     onlineUsers = others;
     const group = $('collaborators');
-    group.replaceChildren(...others.map(name => {
+    group.replaceChildren(...others.map(({ name, role }) => {
       const chip = document.createElement('span');
       chip.className = 'avatar collaborator';
-      chip.title = name;
-      chip.setAttribute('aria-label', name);
+      chip.dataset.collaboratorName = name;
+      if (role) {
+        chip.dataset.role = role;
+        bindTranslation(chip, 'title', 'collaboratorWithRole', { name, role: { key: role } });
+        bindTranslation(chip, 'aria-label', 'collaboratorWithRole', { name, role: { key: role } });
+      } else {
+        chip.title = name;
+        chip.setAttribute('aria-label', name);
+      }
       applyHumanAvatar(chip, name);
       return chip;
     }));
@@ -1785,9 +1803,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       <div class="cc-head">
         ${buildAuthorHtml(c.author)}
         <div class="cc-tags">
+          ${statusBadge(c.status)}
           ${c.category ? `<span class="pill pill-cat">${escapeHtml(c.category === 'Comment' ? t('commentCategory') : c.category)}</span>` : ''}
           ${c.anchorStatus === 'orphaned' ? `<span class="pill pill-dismissed">${t('orphaned')}</span>` : ''}
-          ${statusBadge(c.status)}
         </div>
       </div>
       ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
@@ -2502,7 +2520,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       updatePaperMetadata();
       $('demo-ribbon').hidden = !demo;
       if (auth?.authMode !== config.authMode) saveAuth(null);
-      if (config.authMode === 'none' && !auth) await signIn('guest', {});
+      if ((config.authMode === 'none' || (demo && !shareCode)) && !auth) await signIn('guest', {});
       if (auth) {
         await enterWorkspace();
         shareCode = null;

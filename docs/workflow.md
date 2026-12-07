@@ -15,7 +15,7 @@ Each annotation in Fineleaf is a self-contained revision thread anchored to an e
 2. **Replies** (multi-turn discussion):
    - Any human collaborator or AI agent can reply with clarifications, alternative phrasings, or revised `suggestion` text.
 3. **Inline Acceptance Preview**:
-   - Clicking **Accept & Preview** on the root proposal or on any reply marks the thread `accepted` (`acceptedSource = "root" | replyId`) and renders the replacement inline in the manuscript without modifying `.tex` files yet.
+   - Clicking **Accept** on the root proposal or on any reply marks the thread `accepted` (`acceptedSource = "root" | replyId`) and renders the replacement inline in the manuscript without modifying `.tex` files yet.
    - Co-authors can toggle preview on/off (`Undo`) or switch between competing reply proposals at any time before syncing back to LaTeX.
 4. **Status Lifecycle**:
    - `open` → waiting for decision or agent/human response

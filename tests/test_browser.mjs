@@ -215,7 +215,7 @@ async function checkStaleDemoState(page, url) {
   async function assertSeedRestored() {
     await countIs(page, '.comment-card', seed.comments.length);
     assert.deepEqual(await readDemoState(page), {
-      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], username:'You', seedHash,
+      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], username:'You', role:'owner', seedHash,
     });
     assert.equal(await page.locator('.comment-card[data-comment-id="stale-old"]').count(), 0);
   }
@@ -909,7 +909,7 @@ try {
   assert.deepEqual(seededAccepted.map(comment => comment.id), ['d-abs-1', 'd-attn-1']);
   const [abstract, attention] = seededAccepted;
   assert.equal(attention.acceptedSource, 'r-attn-3');
-  assert.equal(attention.acceptedBy, 'Bob');
+  assert.equal(attention.acceptedBy, 'You');
   assert.equal(abstract.acceptedSource, 'r-abs-opt1');
   assert.deepEqual(abstract.replies.map(reply => [reply.id, reply.author.name]), [
     ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'Codex'], ['r-abs-opt2', 'Codex'],
@@ -959,7 +959,7 @@ try {
       await card.locator('form button[type="submit"]').click();
       await card.getByText('A live reply.', {exact:true}).waitFor();
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
-      await card.getByRole('button', {name:'Accept & Preview'}).click();
+      await card.getByRole('button', {name:'Accept', exact:true}).click();
       await visible(page, accepted + ' .katex');
       await page.waitForFunction(() => !document.querySelector('.comment-card[aria-busy="true"]'));
       await card.getByRole('button', {name:'Undo', exact:true}).click();
@@ -1501,14 +1501,40 @@ try {
       await checkTopbarCentering(page, 'demo 1440x900');
       await checkMenuViewportBounds(page, 'demo 1440x900');
 
-      // Unified human avatar parity & AI vendor SVG badges in demo
+      // Demo runs in passcode mode as Owner ("You") with share links for demo-author / demo-reviewer
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+      assert.equal(await page.locator('#btn-logout').isVisible(), true);
+      assert.equal(await page.locator('#user-menu-signout-sep').isVisible(), true);
+      assert.equal(await page.locator('#btn-edit-name').isVisible(), false);
+      assert.equal(await page.locator('#btn-manage-users').isVisible(), false);
+      await page.locator('#btn-share-links').click();
+      const demoShareDialog = page.getByRole('dialog', {name:'Share Links'});
+      await demoShareDialog.getByRole('button', {name:'Copy Author link'}).click();
+      await textIs(page, '#toast', 'Share link copied');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-author');
+      await demoShareDialog.getByRole('button', {name:'Copy Reviewer link'}).click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), start + 'demo/#code=demo-reviewer');
+      await demoShareDialog.getByRole('button', {name:'Close', exact:true}).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'user-menu-btn');
+
+      // Demo collaborator chips show role-labeled tooltips & unified avatar colors
+      const aliceChip = page.locator('#collaborators .collaborator[data-collaborator-name="Alice"]');
+      const bobChip = page.locator('#collaborators .collaborator[data-collaborator-name="Bob"]');
+      assert.equal(await aliceChip.getAttribute('title'), 'Alice (Author)');
+      assert.equal(await aliceChip.getAttribute('aria-label'), 'Alice (Author)');
+      assert.equal(await bobChip.getAttribute('title'), 'Bob (Reviewer)');
+      assert.equal(await bobChip.getAttribute('aria-label'), 'Bob (Reviewer)');
+
       await checkAvatarParity(
-        page.locator('#collaborators .collaborator[title="Bob"]'),
+        bobChip,
         page.locator('.comment-card[data-comment-id="d-eq-1"] .cc-head .cc-avatar'),
         'Demo Bob collaborator/thread',
       );
       await checkAvatarParity(
-        page.locator('#collaborators .collaborator[title="Alice"]'),
+        aliceChip,
         page.locator('.comment-card[data-comment-id="d-abs-1"] .reply-item .cc-avatar').first(),
         'Demo Alice collaborator/reply',
       );
@@ -1525,6 +1551,55 @@ try {
         const box = await icon.first().boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0, `Missing SVG box for ${commentId} (${provider})`);
       }
+
+      // Accepted tag is first/left of category tag, Accepted by You, Proposed & equal-width Accept/Undo (EN & ZH)
+      async function assertAcceptedTagFirst(expectedLabel) {
+        const result = await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-tags').evaluate(tags => {
+          const children = [...tags.children];
+          const acc = tags.querySelector('.pill-accepted');
+          const cat = tags.querySelector('.pill-cat');
+          const accBox = acc?.getBoundingClientRect();
+          const catBox = cat?.getBoundingClientRect();
+          return {
+            firstIsAccepted: children[0] === acc,
+            label: acc?.textContent.trim(),
+            leftOfCat: Boolean(accBox && catBox && accBox.right <= catBox.left + 0.5),
+          };
+        });
+        assert.equal(result.firstIsAccepted, true);
+        assert.equal(result.label, expectedLabel);
+        assert.equal(result.leftOfCat, true);
+      }
+      await assertAcceptedTagFirst('Accepted');
+      assert.match(await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-meta').innerText(), /Accepted by You/);
+
+      const eqCardCheck = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      await eqCardCheck.locator('.cc-title').click();
+      await textIs(page, '.comment-card[data-comment-id="d-eq-1"] .cc-sug-head > span', 'Proposed');
+      const eqAcceptBtn = eqCardCheck.locator('[data-accept-source="r-eq-1"]');
+      assert.equal((await eqAcceptBtn.innerText()).trim(), 'Accept');
+      const enAcceptBox = await eqAcceptBtn.boundingBox();
+      await eqAcceptBtn.click();
+      await eqCardCheck.getByRole('button', {name:'Undo', exact:true}).waitFor();
+      const enUndoBox = await eqAcceptBtn.boundingBox();
+      assert.ok(Math.abs(enAcceptBox.width - enUndoBox.width) <= 0.5,
+        `EN Accept/Undo width mismatch: ${enAcceptBox.width} vs ${enUndoBox.width}`);
+
+      await page.locator('#btn-lang').click();
+      assert.equal(await aliceChip.getAttribute('title'), 'Alice（作者）');
+      assert.equal(await bobChip.getAttribute('title'), 'Bob（审阅者）');
+      await assertAcceptedTagFirst('已接受');
+      assert.match(await page.locator('.comment-card[data-comment-id="d-attn-1"] .cc-meta').innerText(), /由 You 接受/);
+      await textIs(page, '.comment-card[data-comment-id="d-eq-1"] .cc-sug-head > span', '修订版');
+      assert.equal((await eqAcceptBtn.innerText()).trim(), '撤销');
+      const zhUndoBox = await eqAcceptBtn.boundingBox();
+      await eqAcceptBtn.click();
+      await eqCardCheck.getByRole('button', {name:'接受', exact:true}).waitFor();
+      const zhAcceptBox = await eqAcceptBtn.boundingBox();
+      assert.ok(Math.abs(zhAcceptBox.width - zhUndoBox.width) <= 0.5,
+        `ZH Accept/Undo width mismatch: ${zhAcceptBox.width} vs ${zhUndoBox.width}`);
+      await page.locator('#btn-lang').click();
+      await textIs(page, '#btn-toggle-notes', 'Notes');
       const anchored = await page.evaluate(key => {
         const state = JSON.parse(localStorage.getItem(key));
         return state.comments.filter(comment => comment.anchorStatus === 'orphaned' ||
@@ -1558,7 +1633,7 @@ try {
       await equation.locator('.cc-title').click();
       const original = await equationBody.innerHTML();
       const proposal = equation.locator('[data-accept-source="r-eq-1"]');
-      assert.equal((await proposal.innerText()).trim(), 'Accept & Preview');
+      assert.equal((await proposal.innerText()).trim(), 'Accept');
       await proposal.click();
       await countIs(page, accepted, 3);
       await visible(page, '#eq-1 .paper-eq-body.ann-accepted .katex-display');
@@ -1608,6 +1683,57 @@ try {
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}, permissions:['clipboard-read','clipboard-write'], locale:'zh-CN'});
     console.log('PASS static /fineleaf/demo/ 1440×900: 4 panes, canvas and highlights, 5 anchored threads, 2 seeded acceptances, display equation accept and undo, footnote, persistence, export, reset');
+
+    // Demo passcode mode RBAC, sign-out/re-login, demo reset, and #code= share link
+    await checkedPage(async page => {
+      await page.goto(start + 'demo/');
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await page.locator('#btn-logout').click();
+      await visible(page, '#auth-gate');
+      await page.locator('#auth-username').fill('Guest Reviewer');
+      await page.locator('#auth-passcode').fill('demo-reviewer');
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Reviewer');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      assert.equal(await page.locator('#btn-share-links').isVisible(), false);
+      assert.equal(await page.locator('#btn-flush').isVisible(), false);
+      await closeUserMenu(page);
+      const eqThread = page.locator('.comment-card[data-comment-id="d-eq-1"]');
+      await eqThread.locator('.cc-title').click();
+      await countIs(page, '.comment-card[data-comment-id="d-eq-1"] [data-accept-source], .comment-card[data-comment-id="d-eq-1"] [data-act-dismiss]', 0);
+
+      await page.locator('#demo-reset-btn').click();
+      await textIs(page, '#toast', 'Demo restored');
+      await visible(page, '#btn-flush');
+      await openUserMenu(page);
+      await textIs(page, '#user-name-label', 'You');
+      await textIs(page, '#user-role-badge', 'Owner');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      await closeUserMenu(page);
+      const resetState = await readDemoState(page);
+      assert.equal(resetState.username, 'You');
+      assert.equal(resetState.role, 'owner');
+      assert.equal(resetState.comments.find(c => c.id === 'd-attn-1').acceptedBy, 'You');
+    }, {viewport:{width:1440, height:900}});
+
+    await checkedPage(async page => {
+      await page.goto(start + 'demo/#code=demo-reviewer');
+      await visible(page, '#auth-gate');
+      await visible(page, '#auth-share-notice');
+      assert.equal(page.url(), start + 'demo/');
+      assert.equal(await page.locator('#auth-passcode').inputValue(), 'demo-reviewer');
+      await page.locator('#auth-username').fill('Invited Reviewer');
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await textIs(page, '#user-role-badge', 'Reviewer');
+      await textIs(page, '#user-mode-badge', 'Passcode');
+      await closeUserMenu(page);
+    }, {viewport:{width:1440, height:900}});
+    console.log('PASS demo passcode mode: Owner auto-entry, share links, Reviewer RBAC, reset to You/Owner, and #code= prefill');
 
     if (verifyDir) await capturePaperChecks(start + 'demo/', verifyDir);
 

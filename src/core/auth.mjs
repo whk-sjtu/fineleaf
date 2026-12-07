@@ -1,7 +1,7 @@
 import { decode64, encode64, encoder, fail, sha256 } from './http.mjs';
 import { flushSchemaIsCurrent } from './flushes.mjs';
 import { formatShareFragment, identity, isRole, roles, shareRoles } from './roles.mjs';
-import { snapshotEpoch } from './store.mjs';
+import { snapshotEpoch, touchPresence } from './store.mjs';
 
 const ttl = 30 * 86400;
 const iterations = 100_000;
@@ -10,6 +10,7 @@ const publicColumns = userFields.join(',');
 const authColumns = `${publicColumns},password_hash,${snapshotEpoch} AS epoch`;
 const text = value => typeof value === 'string' ? value.trim() : '';
 const ownerExists = "EXISTS (SELECT 1 FROM review_users WHERE role='owner')";
+const usersVersion = "COALESCE((SELECT value FROM review_config WHERE name='users_version'), '')";
 const random = size => crypto.getRandomValues(new Uint8Array(size));
 const bearer64 = bytes => encode64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 const fromBearer64 = value => decode64(value.replaceAll('-', '+').replaceAll('_', '/'));
@@ -173,13 +174,28 @@ async function tokenResult(env, { authMode, passcodeVersions }, user) {
   };
 }
 
-async function replacePresence(db, previous, current) {
-  if (previous === current) return;
-  await db.batch([
-    db.prepare('DELETE FROM review_presence WHERE username=?').bind(previous),
-    db.prepare(`INSERT INTO review_presence VALUES(?,?) ON CONFLICT(username)
-      DO UPDATE SET seen_at=excluded.seen_at`).bind(current, Date.now()),
+function bumpUsersVersionIf(db, currentUv, nextUv, id, username, extraWhere = '', extraBinds = []) {
+  const exists = `EXISTS (SELECT 1 FROM review_users WHERE id=? AND username=?${extraWhere})`;
+  return currentUv
+    ? db.prepare(`UPDATE review_config SET value=? WHERE name='users_version' AND value=? AND ${exists}`)
+        .bind(nextUv, currentUv, id, username, ...extraBinds)
+    : db.prepare(`INSERT OR IGNORE INTO review_config(name,value) SELECT 'users_version',? WHERE ${exists}`)
+        .bind(nextUv, id, username, ...extraBinds);
+}
+
+async function readUserSnapshot(db) {
+  const [meta, users] = await db.batch([
+    db.prepare(`SELECT ${usersVersion} AS uv, ${snapshotEpoch} AS epoch`),
+    db.prepare('SELECT id,username FROM review_users'),
   ]);
+  return { ...meta.results[0], users: users.results };
+}
+
+function checkNormalizedUsername(users, username, selfId = null) {
+  const folded = username.toLowerCase();
+  if (users.some(row => row.id !== selfId && row.username.toLowerCase() === folded)) {
+    fail('ERR_USER_EXISTS', 'That email or username is already in use', 409);
+  }
 }
 
 export async function updateProfile(env, config, user, body) {
@@ -187,29 +203,37 @@ export async function updateProfile(env, config, user, body) {
   const username = text(body.username);
   if (config.authMode === 'accounts') {
     if (!nameOk(username)) fail('ERR_USERNAME', 'Use a display name between 2 and 40 characters');
-    const folded = username.toLowerCase();
-    if (/[^\x00-\x7f]/.test(username)) {
-      const unicode = await env.DB.prepare(
-        "SELECT id,username FROM review_users WHERE id<>? AND length(username) != length(CAST(username AS BLOB))"
-      ).bind(user.actorId).all();
-      if (unicode.results.some(row => row.username.toLowerCase() === folded)) {
-        fail('ERR_USER_EXISTS', 'That email or username is already in use', 409);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { uv, epoch, users } = await readUserSnapshot(env.DB);
+      if (epoch !== user.epoch) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
+      checkNormalizedUsername(users, username, user.actorId);
+      const nextUv = crypto.randomUUID();
+      const extraWhere = ` AND token_version=? AND role=? AND ${snapshotEpoch}=?`;
+      const extraBinds = [user.token_version, user.role, user.epoch];
+      let updated, after;
+      try {
+        [updated, , after] = await env.DB.batch([
+          env.DB.prepare(`UPDATE review_users SET username=?
+            WHERE id=? AND token_version=? AND role=? AND ${snapshotEpoch}=? AND ${usersVersion}=?
+            RETURNING ${publicColumns},${snapshotEpoch} AS epoch`)
+            .bind(username, user.actorId, user.token_version, user.role, user.epoch, uv),
+          bumpUsersVersionIf(env.DB, uv, nextUv, user.actorId, username, extraWhere, extraBinds),
+          env.DB.prepare(`SELECT ${usersVersion} AS uv`),
+        ]);
+      } catch (error) { checkConflict(error); }
+      const row = updated.results[0];
+      if (row) {
+        await touchPresence(env.DB, { actorId: user.actorId, username: row.username });
+        return tokenResult(env, config, accountActor(row));
       }
+      if (after.results[0].uv === uv) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
     }
-    let row;
-    try {
-      row = await env.DB.prepare(`UPDATE review_users SET username=? WHERE id=? AND token_version=?
-        RETURNING ${publicColumns},${snapshotEpoch} AS epoch`)
-        .bind(username, user.actorId, user.token_version).first();
-    } catch (error) { checkConflict(error); }
-    if (!row) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
-    await replacePresence(env.DB, user.username, row.username);
-    return tokenResult(env, config, accountActor(row));
+    fail('ERR_REVISION_CONFLICT', 'Try again', 409);
   }
   if (!username || username.length > 40 || /[\p{Cc}]/u.test(username)) {
     fail('ERR_USERNAME', 'Enter a valid display name, up to 40 characters');
   }
-  await replacePresence(env.DB, user.username, username);
+  await touchPresence(env.DB, { actorId: user.actorId, username });
   return tokenResult(env, config, { username, role: user.role, actorId: user.actorId });
 }
 
@@ -277,7 +301,7 @@ export async function login(env, config, body, action, request) {
   const folded = identifier.toLowerCase();
   const candidates = (await env.DB.prepare(`SELECT ${authColumns} FROM review_users
     WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE
-    ORDER BY email=? COLLATE NOCASE DESC LIMIT 2`).bind(folded, identifier, folded).all()).results;
+    ORDER BY email=? COLLATE NOCASE DESC LIMIT 2`).bind(folded, folded, folded).all()).results;
   // SQLite's NOCASE index folds ASCII. Display names can contain other scripts.
   if (identifier && (!candidates.length || /[^\x00-\x7f]/.test(identifier))) {
     const unicode = await env.DB.prepare(`SELECT ${authColumns} FROM review_users
@@ -328,17 +352,30 @@ async function createUser(db, body, { register = false, role = 'reviewer' }) {
   checkPassword(body.password);
   if (!register) checkRole(role);
   const id = crypto.randomUUID(), hash = await hashPassword(body.password), now = new Date().toISOString();
-  try {
-    if (register) {
-      return await db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
-        VALUES(?,?,?,?,CASE WHEN NOT EXISTS (SELECT 1 FROM review_users) THEN 'owner' ELSE ? END,?)
-        RETURNING ${publicColumns},${snapshotEpoch} AS epoch`).bind(id, email, username, hash, role, now).first();
-    }
-    return await db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
-      SELECT ?,?,?,?,?,? WHERE ?<>'owner' OR NOT ${ownerExists} RETURNING ${publicColumns}`)
-      .bind(id, email, username, hash, role, now, role).first() ??
-      fail('ERR_OWNER_EXISTS', 'The workspace already has an owner', 409);
-  } catch (error) { checkConflict(error); }
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { uv, users } = await readUserSnapshot(db);
+    checkNormalizedUsername(users, username);
+    const nextUv = crypto.randomUUID();
+    const stmt = register
+      ? db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
+          SELECT ?,?,?,?,CASE WHEN NOT EXISTS (SELECT 1 FROM review_users) THEN 'owner' ELSE ? END,?
+          WHERE ${usersVersion}=? RETURNING ${publicColumns},${snapshotEpoch} AS epoch`)
+          .bind(id, email, username, hash, role, now, uv)
+      : db.prepare(`INSERT INTO review_users (id,email,username,password_hash,role,created_at)
+          SELECT ?,?,?,?,?,? WHERE (?<>'owner' OR NOT ${ownerExists}) AND ${usersVersion}=?
+          RETURNING ${publicColumns}`).bind(id, email, username, hash, role, now, role, uv);
+    let inserted, after;
+    try {
+      [inserted, , after] = await db.batch([
+        stmt,
+        bumpUsersVersionIf(db, uv, nextUv, id, username),
+        db.prepare(`SELECT ${usersVersion} AS uv`),
+      ]);
+    } catch (error) { checkConflict(error); }
+    if (inserted.results[0]) return inserted.results[0];
+    if (after.results[0].uv === uv) fail('ERR_OWNER_EXISTS', 'The workspace already has an owner', 409);
+  }
+  fail('ERR_REVISION_CONFLICT', 'Try again', 409);
 }
 
 const ownerRequired = () => fail('ERR_OWNER_REQUIRED', 'Transfer ownership before removing the owner role', 409);

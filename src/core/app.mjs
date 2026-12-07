@@ -5,26 +5,12 @@ import { mutate } from './mutate.mjs';
 import { emptyPaper, paperBlocks } from './paper.mjs';
 import { preparePdf, servePdf } from './pdf.mjs';
 import { canManageWorkspace, identity } from './roles.mjs';
-import { changeRows, commit, exportSnapshot, importSnapshot, initialize, readState, readThread } from './store.mjs';
+import { changeRows, commit, exportSnapshot, importSnapshot, initialize, listPresence, readState, readThread } from './store.mjs';
 import { checkOverlap, syncComments, syncPaper } from './sync.mjs';
 
 const authActions = new Map([
   ['/api/auth/login', 'login'], ['/api/auth/guest', 'guest'], ['/api/auth/register', 'register'],
 ]);
-
-async function presence(db, user) {
-  const cutoff = Date.now() - 12_000;
-  if (user && !user.sync) {
-    await db.batch([
-      db.prepare('DELETE FROM review_presence WHERE seen_at < ?').bind(cutoff),
-      db.prepare(`INSERT INTO review_presence VALUES(?,?) ON CONFLICT(username)
-        DO UPDATE SET seen_at=excluded.seen_at`).bind(user.username, Date.now()),
-    ]);
-  }
-  const { results } = await db.prepare('SELECT username FROM review_presence WHERE seen_at >= ? ORDER BY username')
-    .bind(cutoff).all();
-  return results.map(row => row.username);
-}
 
 export function createApp({ seedPaper, seedComments = [], staticAsset = () => null } = {}) {
   if (seedComments?.comments) seedComments = seedComments.comments;
@@ -55,7 +41,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     if (method === 'GET' && pathname === '/api/health') {
       const counts = await db.prepare(`SELECT COUNT(*) AS comments, COUNT(*) FILTER (
         WHERE json_extract(payload,'$.anchorStatus')='orphaned') AS orphaned FROM review_comments WHERE archived=0`).first();
-      return json({ ok: true, ...counts, online: (await presence(db)).length });
+      return json({ ok: true, ...counts, online: (await listPresence(db)).length });
     }
     const config = await settings(env);
     if (method === 'GET' && pathname === '/api/config') {
@@ -108,7 +94,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     }
     if (method === 'GET' && ['/api/state', '/api/comments'].includes(pathname)) {
       const [state, onlineUsers] = await Promise.all([
-        readState(db, { flushDetails: canManageWorkspace(user.role) }), presence(db, user),
+        readState(db, { flushDetails: canManageWorkspace(user.role) }), listPresence(db, user),
       ]);
       const { version, paperHash, comments, activeFlush, lastFlush } = state;
       return json({ ok: true, version, paperHash, comments, activeFlush, lastFlush, onlineUsers, ...identity(user) });

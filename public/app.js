@@ -20,6 +20,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   const demo = window.FINELEAF_DEMO === true;
   const demoAdapter = demo ? import('./demo-adapter.mjs') : null;
   let auth = demo ? null : loadAuth();
+  let authSessionId = auth ? 1 : 0;
   let config;
   let authTab = 'login';
   let authErrorCode = '';
@@ -110,6 +111,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   }
 
   function saveAuth(obj) {
+    if (!obj) authSessionId++;
     auth = obj;
     if (demo) return;
     try {
@@ -148,7 +150,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     const {code, commentId} = await response.json().catch(() => ({}));
     if (code === 'ERR_UNAUTHORIZED' && session === auth && retry) {
       if (config?.authMode === 'none') {
-        guestRefresh ??= signIn('guest', {username:session?.currentUser}).finally(() => { guestRefresh = null; });
+        guestRefresh ??= signIn('guest', {username:session?.currentUser}, {keepSession:true}).finally(() => { guestRefresh = null; });
         await guestRefresh;
         return request(url, options, false);
       }
@@ -176,8 +178,9 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     return (await request('./api/pdf' + version)).arrayBuffer();
   }
 
-  async function signIn(action, body) {
+  async function signIn(action, body, { keepSession = false } = {}) {
     const response = await request('./api/auth/' + action, {method:'POST', body:JSON.stringify(body)}, false);
+    if (!keepSession) authSessionId++;
     saveAuth(await response.json());
   }
 
@@ -651,7 +654,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     if (nameSave.disabled || !auth) return;
     const gen = nameGeneration;
     const seq = ++nameRequestSeq;
-    const session = auth;
+    const sessionId = authSessionId;
     nameSave.disabled = true;
     showNameError('');
     try {
@@ -659,16 +662,15 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         method: 'PATCH',
         body: JSON.stringify({ username: $('name-input').value }),
       });
-      if (auth !== session || seq !== nameRequestSeq) return;
+      if (!auth || authSessionId !== sessionId || seq !== nameRequestSeq) return;
       saveAuth(res);
       renderIdentity();
       updatePendingButtons();
       if (gen === nameGeneration && nameDialog.open) nameDialog.close();
-      const updatedAuth = auth;
       const state = await api('./api/state').catch(() => null);
-      if (state && auth === updatedAuth) renderPresence(state.onlineUsers);
+      if (state && auth && authSessionId === sessionId && seq === nameRequestSeq) renderPresence(state.onlineUsers);
     } catch (error) {
-      if (auth === session && seq === nameRequestSeq && gen === nameGeneration && nameDialog.open) {
+      if (auth && authSessionId === sessionId && seq === nameRequestSeq && gen === nameGeneration && nameDialog.open) {
         showNameError(error.code || 'ERR_INTERNAL');
       }
     } finally {

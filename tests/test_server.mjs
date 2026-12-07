@@ -10,6 +10,7 @@ import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
+import { importSnapshot } from '../src/core/store.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
@@ -389,6 +390,127 @@ test('PATCH /api/auth/me updates display names across none, passcode and account
     await expect(await call('/api/auth/login', { body: { identifier: 'Alice', password: 'fixture-password' } }), 401, 'ERR_CREDENTIALS');
     const relogin = await loginAs(call, { identifier: 'Alice Renamed', password: 'fixture-password' });
     assert.equal(relogin.currentActorId, alice.currentActorId);
+  });
+
+  await t.test('rejects stale epoch on concurrent snapshot import during account rename', async child => {
+    const rawDb = openDatabase(':memory:');
+    let snapshotToImport = null;
+    let triggerImport = false;
+    const db = {
+      prepare: sql => rawDb.prepare(sql),
+      async batch(statements) {
+        if (triggerImport && statements.some(s => s.statement?.sourceSQL?.startsWith('UPDATE review_users SET username='))) {
+          triggerImport = false;
+          await importSnapshot(rawDb, snapshotToImport);
+        }
+        return rawDb.batch(statements);
+      },
+      close: () => rawDb.close(),
+    };
+    const { call, sync } = fixture(child, 'accounts', invites, { db });
+    const owner = await registerAs(call, {
+      username: 'Alice', email: 'alice@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    snapshotToImport = await expect(await sync('/api/db/export'));
+    triggerImport = true;
+    await expect(await call('/api/auth/me', patch({ username: 'Hijacked' }, owner.token)), 401, 'ERR_UNAUTHORIZED');
+    const row = rawDb.prepare('SELECT username FROM review_users WHERE id=?').bind(owner.currentActorId).first();
+    assert.equal(row.username, 'Alice');
+  });
+
+  await t.test('enforces Unicode case-insensitive uniqueness atomically across creation, rename, login and snapshots', async child => {
+    const rawDb = openDatabase(':memory:');
+    let barrier = null;
+    const db = {
+      prepare: sql => rawDb.prepare(sql),
+      async batch(statements) {
+        if (barrier && statements.length === 2 &&
+            statements[1].statement?.sourceSQL === 'SELECT id,username FROM review_users') {
+          const result = await rawDb.batch(statements);
+          barrier.arrived++;
+          if (barrier.arrived >= 2) barrier.release.resolve();
+          else await barrier.release.promise;
+          return result;
+        }
+        return rawDb.batch(statements);
+      },
+      close: () => rawDb.close(),
+    };
+    const { call, sync } = fixture(child, 'accounts', invites, { db });
+    const kelvin = '\u212Aate';
+    const kate = await registerAs(call, {
+      username: 'Kate', email: 'kate@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    await expect(await call('/api/auth/register', {
+      body: { username: kelvin, email: 'k2@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+    }), 409, 'ERR_USER_EXISTS');
+    await expect(await call(accountPath, {
+      token: kate.token,
+      body: { username: kelvin, email: 'k2@example.test', password: 'fixture-password', role: 'reviewer' },
+    }), 409, 'ERR_USER_EXISTS');
+    const bob = await registerAs(call, {
+      username: 'Bob', email: 'bob@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await expect(await call('/api/auth/me', patch({ username: kelvin }, bob.token)), 409, 'ERR_USER_EXISTS');
+    const kLogin = await loginAs(call, { identifier: kelvin, password: 'fixture-password' });
+    assert.equal(kLogin.currentActorId, kate.currentActorId);
+
+    const rev2 = await registerAs(call, {
+      username: kelvin + 'Two', email: 'k3@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await expect(await call('/api/auth/me', patch({ username: 'KateTwo' }, kate.token)), 409, 'ERR_USER_EXISTS');
+    const kRevLogin = await loginAs(call, { identifier: 'katetwo', password: 'fixture-password' });
+    assert.equal(kRevLogin.currentActorId, rev2.currentActorId);
+
+    const baseSnap = await expect(await sync('/api/db/export'));
+    await expect(await sync('/api/db/import', {
+      body: {
+        ...baseSnap,
+        users: [baseSnap.users[0], { ...baseSnap.users[1], id: 'dup-k', email: 'dupk@example.test', username: kelvin }],
+      },
+    }), 400, 'ERR_SNAPSHOT');
+
+    barrier = { arrived: 0, release: Promise.withResolvers() };
+    const concurrentReg = await Promise.all([
+      call('/api/auth/register', {
+        body: { username: 'Éditeur', email: 'ed1@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+      }),
+      call('/api/auth/register', {
+        body: { username: 'éditeur', email: 'ed2@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER },
+      }),
+    ]);
+    barrier = null;
+    assert.deepEqual(concurrentReg.map(r => r.status).sort(), [201, 409]);
+    await expect(concurrentReg.find(r => r.status === 409), 409, 'ERR_USER_EXISTS');
+
+    barrier = { arrived: 0, release: Promise.withResolvers() };
+    const concurrentRename = await Promise.all([
+      call('/api/auth/me', patch({ username: 'ÜserRace' }, kate.token)),
+      call('/api/auth/me', patch({ username: 'üserrace' }, bob.token)),
+    ]);
+    barrier = null;
+    assert.deepEqual(concurrentRename.map(r => r.status).sort(), [200, 409]);
+    await expect(concurrentRename.find(r => r.status === 409), 409, 'ERR_USER_EXISTS');
+  });
+
+  await t.test('tracks online presence by actor ID across shared display names and legacy presence tables', async child => {
+    const { call, db } = fixture(child, 'passcode', passcodes);
+    db.prepare('DROP TABLE review_presence').run();
+    db.prepare('CREATE TABLE review_presence (username TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)').run();
+    db.prepare('INSERT INTO review_presence VALUES (?,?)').bind('Stale', Date.now() + 60_000).run();
+
+    const userA = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_REVIEWER });
+    const userB = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_AUTHOR });
+    const observer = await loginAs(call, { username: 'Observer', passcode: passcodes.AUTH_PASSCODE_OWNER });
+    for (const u of [userA, userB, observer]) await expect(await call('/api/state', { token: u.token }));
+    assert.equal((await expect(await call('/api/health'))).online, 3);
+
+    const renamed = await expect(await call('/api/auth/me', patch({ username: 'Renamed A' }, userA.token)));
+    const observerState = await expect(await call('/api/state', { token: observer.token }));
+    assert.deepEqual(observerState.onlineUsers, ['Observer', 'Renamed A', 'Same Name']);
+    const renamedState = await expect(await call('/api/state', { token: renamed.token }));
+    assert.deepEqual(renamedState.onlineUsers, ['Observer', 'Renamed A', 'Same Name']);
+    assert.equal((await expect(await call('/api/health'))).online, 3);
   });
 });
 

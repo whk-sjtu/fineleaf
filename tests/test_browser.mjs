@@ -65,6 +65,7 @@ async function checkedPage(run, options = {}) {
     hasTouch = false,
     invalidPasscode = false,
     renameConflict = false,
+    expiredNoneRename = false,
     permissions = [],
     locale = 'en-US',
     workflowMediaPrefix,
@@ -75,10 +76,12 @@ async function checkedPage(run, options = {}) {
   const errors = [];
   let expectedUnauthorized = 0;
   let expectedRenameConflicts = 0;
+  let expectedExpiredRenames = 0;
   function expectedErrorStatus(url, status) {
     const pathname = new URL(url).pathname;
     if (invalidPasscode && status === 401 && pathname === '/api/auth/login') return 'passcode';
     if (renameConflict && status === 409 && pathname === '/api/auth/me') return 'rename';
+    if (expiredNoneRename && status === 401 && pathname === '/api/auth/me') return 'expiredNoneRename';
     return null;
   }
   page.on('pageerror', error => errors.push('pageerror ' + error.message));
@@ -103,6 +106,7 @@ async function checkedPage(run, options = {}) {
     const kind = expectedErrorStatus(response.url(), response.status());
     if (kind === 'passcode') expectedUnauthorized++;
     else if (kind === 'rename') expectedRenameConflicts++;
+    else if (kind === 'expiredNoneRename') expectedExpiredRenames++;
     else if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
   });
   try {
@@ -110,6 +114,7 @@ async function checkedPage(run, options = {}) {
     assert.deepEqual(errors, []);
     assert.equal(expectedUnauthorized, invalidPasscode ? 1 : 0);
     assert.equal(expectedRenameConflicts, renameConflict ? 1 : 0);
+    assert.equal(expectedExpiredRenames, expiredNoneRename ? 1 : 0);
   } catch (error) {
     const diagnostics = await page.evaluate(() => ({
       title:document.title,
@@ -1166,6 +1171,29 @@ try {
       await noOverflow(page, workspace);
     }, {viewport:{width:1440, height:900}});
     console.log('PASS live none: automatic guest, display name, selection, reply, LaTeX preview and undo, bilingual UI, shareable panes');
+
+    // Expired none-mode guest session transparently refreshes and still completes the in-flight rename
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#app');
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.route('**/api/auth/me', async route => {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      }, { times: 1 });
+      await page.locator('#name-input').fill('Ada Refreshed');
+      await page.locator('#name-save').click();
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await textIs(page, '#user-name-label', 'Ada Refreshed');
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada Refreshed');
+    }, {viewport:{width:1440, height:900}, expiredNoneRename:true});
+    console.log('PASS live none: expired guest session refreshes and preserves completed rename');
   } finally {
     await new Promise(done => none.close(done));
   }
@@ -1320,6 +1348,45 @@ try {
       }
     });
     console.log('PASS live passcode owner: an in-flight share-links response is discarded after sign-out');
+
+    // In-flight PATCH /api/auth/me response is discarded cleanly after sign-out
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#auth-passcode');
+      await page.locator('#auth-username').fill('Owner Before Logout');
+      await page.locator('#auth-passcode').fill(ownerPasscode);
+      await page.locator('#auth-submit').click();
+      await visible(page, '#app');
+
+      const renameReady = Promise.withResolvers();
+      const renameRelease = Promise.withResolvers();
+      await page.route('**/api/auth/me', async route => {
+        const response = await route.fetch();
+        renameReady.resolve(response.status());
+        await renameRelease.promise;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const renameDelivered = page.waitForResponse('**/api/auth/me');
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Owner Too Late');
+      await page.locator('#name-save').click();
+      try {
+        assert.equal(await renameReady.promise, 200);
+        await page.locator('#name-cancel').click();
+        await page.locator('#name-dialog').waitFor({state:'hidden'});
+        await openUserMenu(page);
+        await page.locator('#btn-logout').click();
+        await visible(page, '#auth-gate');
+      } finally {
+        renameRelease.resolve();
+      }
+      await (await renameDelivered).finished();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.locator('#app').isVisible(), false);
+    }, {viewport:{width:1440, height:900}});
+    console.log('PASS live passcode owner: an in-flight rename response is discarded after sign-out');
     await checkedPage(async page => {
       const target = new URL(reviewerLink);
       target.searchParams.set('lang', 'en');

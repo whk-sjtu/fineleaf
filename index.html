@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fineleaf — Threaded Review for Human–Agent Paper Polishing</title>
+  <meta name="description" content="Open-source (MIT) collaborative workspace for human–agent LaTeX paper polishing with synchronized PDF review and inline KaTeX previews." />
+  <link rel="icon" href="data:," />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./landing.css" />
+</head>
+<body>
+  <header class="site-nav">
+    <div class="container site-nav-inner">
+      <a class="brand-link" href="./">
+        <svg viewBox="0 0 28 28" width="24" height="24" fill="none" aria-hidden="true">
+          <rect x="3" y="3" width="22" height="22" rx="6" fill="#172554" stroke="#3B82F6" stroke-opacity="0.45" stroke-width="1.2"/>
+          <path d="M9 20.5C9 13.5 13.2 8.5 20 7.5C19 14.3 14.5 18.8 9 20.5Z" fill="#3B82F6" fill-opacity="0.28" stroke="#60A5FA" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="M9 20.5L15.8 13.2" stroke="#F8FAFC" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M18.8 17.5H20.8M17.2 20H20.8" stroke="#34D399" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <span>Fineleaf</span>
+      </a>
+      <div class="nav-actions">
+        <a class="nav-link" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">GitHub</a>
+        <a class="nav-link" href="./demo/">Live Demo</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container">
+        <h1>Threaded review for human–agent paper polishing.</h1>
+        <p class="hero-lead">
+          Turn every revision into a shared, traceable thread between co-authors and AI agents alongside your compiled PDF — open-source (MIT) and self-hosted.
+        </p>
+        <div class="hero-actions">
+          <a class="hero-cta" href="./demo/">
+            <span>Launch Interactive Demo</span>
+            <span aria-hidden="true">→</span>
+          </a>
+          <a class="hero-secondary" href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">
+            <span>View on GitHub</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="showcase-section" aria-label="Workflow showcase">
+      <div class="container">
+        <div class="workflow-bar" role="tablist" aria-label="Fineleaf workflow steps">
+          <button type="button" class="wf-node active" role="tab" aria-selected="true"
+                  data-step="1"
+                  data-video="./media/step-1.mp4"
+                  data-poster="./media/step-1.png"
+                  data-caption="Jump sections and scroll compiled PDF and text in lockstep.">
+            <span class="wf-num">01</span>
+            <span>Read &amp; Sync</span>
+            <span class="wf-progress" aria-hidden="true"></span>
+          </button>
+          <span class="wf-arrow" aria-hidden="true">→</span>
+          <button type="button" class="wf-node" role="tab" aria-selected="false"
+                  data-step="2"
+                  data-video="./media/step-2.mp4"
+                  data-poster="./media/step-2.png"
+                  data-caption="Select any sentence or equation to open a focused revision thread.">
+            <span class="wf-num">02</span>
+            <span>Annotate</span>
+            <span class="wf-progress" aria-hidden="true"></span>
+          </button>
+          <span class="wf-arrow" aria-hidden="true">→</span>
+          <button type="button" class="wf-node" role="tab" aria-selected="false"
+                  data-step="3"
+                  data-video="./media/step-3.mp4"
+                  data-poster="./media/step-3.png"
+                  data-caption="Iterate with co-authors and AI agents in one shared thread, away from raw LaTeX diffs.">
+            <span class="wf-num">03</span>
+            <span>Discuss</span>
+            <span class="wf-progress" aria-hidden="true"></span>
+          </button>
+          <span class="wf-arrow" aria-hidden="true">→</span>
+          <button type="button" class="wf-node" role="tab" aria-selected="false"
+                  data-step="4"
+                  data-video="./media/step-4.mp4"
+                  data-poster="./media/step-4.png"
+                  data-caption="Preview accepted edits inline with rendered math before updating source files.">
+            <span class="wf-num">04</span>
+            <span>Preview</span>
+            <span class="wf-progress" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="stage-shell">
+          <div class="stage-frame">
+            <div class="stage-viewport">
+              <video id="wf-video" class="workflow-video" autoplay loop muted playsinline preload="metadata" poster="./media/step-1.png">
+                <source id="wf-source" src="./media/step-1.mp4" type="video/mp4" />
+              </video>
+            </div>
+          </div>
+        </div>
+        <p id="wf-caption" class="stage-caption">Jump sections and scroll compiled PDF and text in lockstep.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Fineleaf · MIT License</span>
+      <div class="footer-links">
+        <a href="./demo/">Interactive Demo</a>
+        <a href="https://github.com/whk-sjtu/fineleaf" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/whk-sjtu/fineleaf#readme" target="_blank" rel="noopener">Documentation</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const nodes = [...document.querySelectorAll('.wf-node')];
+      const video = document.getElementById('wf-video');
+      const source = document.getElementById('wf-source');
+      const caption = document.getElementById('wf-caption');
+
+      function updateProgress() {
+        const active = document.querySelector('.wf-node.active');
+        if (!active || !video.duration) return;
+        active.style.setProperty('--progress', String(Math.min(1, video.currentTime / video.duration)));
+      }
+
+      function selectNode(node) {
+        for (const item of nodes) {
+          const active = item === node;
+          item.classList.toggle('active', active);
+          item.setAttribute('aria-selected', String(active));
+          item.style.setProperty('--progress', '0');
+        }
+        caption.textContent = node.dataset.caption || '';
+        const nextSrc = node.dataset.video;
+        if (source.getAttribute('src') !== nextSrc) {
+          video.poster = node.dataset.poster || '';
+          source.setAttribute('src', nextSrc);
+          video.load();
+        }
+        video.currentTime = 0;
+        video.play().catch(() => {});
+      }
+
+      video.addEventListener('timeupdate', updateProgress);
+
+      nodes.forEach((node, index) => {
+        node.addEventListener('click', () => selectNode(node));
+        node.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const next = nodes[(index + (e.key === 'ArrowRight' ? 1 : -1) + nodes.length) % nodes.length];
+            next.focus();
+            selectNode(next);
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -167,11 +167,50 @@ async function tokenResult(env, { authMode, passcodeVersions }, user) {
   }
   const encoded = bearer64(encoder.encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(encoded));
-  return {
-    ok: true, token: encoded + '.' + bearer64(new Uint8Array(signature)), tokenType: 'Bearer',
+  return { ok: true, token: encoded + '.' + bearer64(new Uint8Array(signature)), tokenType: 'Bearer',
     ...identity(user), authMode,
     ...(user.id ? { user: publicUser(user) } : {}),
   };
+}
+
+async function replacePresence(db, previous, current) {
+  if (previous === current) return;
+  await db.batch([
+    db.prepare('DELETE FROM review_presence WHERE username=?').bind(previous),
+    db.prepare(`INSERT INTO review_presence VALUES(?,?) ON CONFLICT(username)
+      DO UPDATE SET seen_at=excluded.seen_at`).bind(current, Date.now()),
+  ]);
+}
+
+export async function updateProfile(env, config, user, body) {
+  if (user.sync) fail('ERR_FORBIDDEN', 'Sign in as a workspace user to edit your display name', 403);
+  const username = text(body.username);
+  if (config.authMode === 'accounts') {
+    if (!nameOk(username)) fail('ERR_USERNAME', 'Use a display name between 2 and 40 characters');
+    const folded = username.toLowerCase();
+    if (/[^\x00-\x7f]/.test(username)) {
+      const unicode = await env.DB.prepare(
+        "SELECT id,username FROM review_users WHERE id<>? AND length(username) != length(CAST(username AS BLOB))"
+      ).bind(user.actorId).all();
+      if (unicode.results.some(row => row.username.toLowerCase() === folded)) {
+        fail('ERR_USER_EXISTS', 'That email or username is already in use', 409);
+      }
+    }
+    let row;
+    try {
+      row = await env.DB.prepare(`UPDATE review_users SET username=? WHERE id=? AND token_version=?
+        RETURNING ${publicColumns},${snapshotEpoch} AS epoch`)
+        .bind(username, user.actorId, user.token_version).first();
+    } catch (error) { checkConflict(error); }
+    if (!row) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
+    await replacePresence(env.DB, user.username, row.username);
+    return tokenResult(env, config, accountActor(row));
+  }
+  if (!username || username.length > 40 || /[\p{Cc}]/u.test(username)) {
+    fail('ERR_USERNAME', 'Enter a valid display name, up to 40 characters');
+  }
+  await replacePresence(env.DB, user.username, username);
+  return tokenResult(env, config, { username, role: user.role, actorId: user.actorId });
 }
 
 export async function authenticate(request, env, { authMode, passcodeVersions }) {

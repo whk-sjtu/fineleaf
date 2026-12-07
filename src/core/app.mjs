@@ -1,4 +1,4 @@
-import { adminUsers, authenticate, login, publicSettings, requireCurrentSchema, settings, shareLinks } from './auth.mjs';
+import { adminUsers, authenticate, login, publicSettings, requireCurrentSchema, settings, shareLinks, updateProfile } from './auth.mjs';
 import { flushRoute } from './flushes.mjs';
 import { InputError, fail, json, readBody, sha256 } from './http.mjs';
 import { mutate } from './mutate.mjs';
@@ -73,6 +73,10 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
 
     const user = await authenticate(request, env, config);
     if (!user) fail('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
+    if (method === 'PATCH' && pathname === '/api/auth/me') {
+      const body = await readBody(request, 8192);
+      return json(await updateProfile(env, config, user, body));
+    }
     if (/^\/api\/(admin|db|sync)\//.test(pathname) && !canManageWorkspace(user.role)) {
       fail('ERR_FORBIDDEN', 'Workspace owner access is required', 403);
     }

@@ -306,6 +306,92 @@ test('Accounts validate signup, resolve invite roles and assign just one owner d
   await expect(await signUp(second), 403, 'ERR_SIGNUP_DISABLED');
 });
 
+test('PATCH /api/auth/me updates display names across none, passcode and accounts modes while preserving actor IDs', async t => {
+  await t.test('none mode', async child => {
+    const { call } = fixture(child, 'none', { AUTH_DEFAULT_USER: 'Local Author' });
+    await expect(await call('/api/auth/me', patch({ username: 'Nobody' })), 401, 'ERR_UNAUTHORIZED');
+    await expect(await call('/api/auth/me', { method: 'PATCH', body: { username: 'Agent' },
+      headers: { 'X-Sync-Key': 'test-sync-key' } }), 403, 'ERR_FORBIDDEN');
+    const session = await expect(await call('/api/auth/guest', { body: {} }));
+    await expect(await call('/api/state', { token: session.token }));
+    for (const bad of ['', '   ', 'Bad\nName', 'x'.repeat(41)]) {
+      await expect(await call('/api/auth/me', patch({ username: bad }, session.token)), 400, 'ERR_USERNAME');
+    }
+    const renamed = await expect(await call('/api/auth/me', patch({ username: '  Solo Renamed  ' }, session.token)));
+    assert.equal(renamed.currentUser, 'Solo Renamed');
+    assert.equal(renamed.currentRole, 'owner');
+    assert.equal(renamed.currentActorId, session.currentActorId);
+    const state = await expect(await call('/api/state', { token: renamed.token }));
+    assert.equal(state.currentUser, 'Solo Renamed');
+    assert.deepEqual(state.onlineUsers, ['Solo Renamed']);
+  });
+
+  await t.test('passcode mode', async child => {
+    const { call } = fixture(child, 'passcode', passcodes);
+    for (const [role, passcode] of [['owner', passcodes.AUTH_PASSCODE_OWNER],
+      ['author', passcodes.AUTH_PASSCODE_AUTHOR], ['reviewer', passcodes.AUTH_PASSCODE_REVIEWER]]) {
+      const loginRes = await loginAs(call, { username: `Initial ${role}`, passcode });
+      await expect(await call('/api/state', { token: loginRes.token }));
+      const note = (await expect(await call('/api/comments', {
+        body: anchored('Alpha sentence', { comment: `By ${role}` }), token: loginRes.token,
+      }), 201)).comment;
+      await expect(await call('/api/auth/me', patch({ username: 'Bad\tName' }, loginRes.token)), 400, 'ERR_USERNAME');
+      const renamed = await expect(await call('/api/auth/me', patch({ username: `Renamed ${role}` }, loginRes.token)));
+      assert.equal(renamed.currentUser, `Renamed ${role}`);
+      assert.equal(renamed.currentRole, role);
+      assert.equal(renamed.currentActorId, loginRes.currentActorId);
+      const state = await expect(await call('/api/state', { token: renamed.token }));
+      assert.ok(state.onlineUsers.includes(`Renamed ${role}`));
+      assert.ok(!state.onlineUsers.includes(`Initial ${role}`));
+      await expect(await call('/api/comments/' + note.id, patch({ comment: 'Edited after rename' }, renamed.token)));
+      await expect(await call('/api/comments/' + note.id, { method: 'DELETE', token: renamed.token }));
+    }
+  });
+
+  await t.test('accounts mode', async child => {
+    const { call } = fixture(child, 'accounts', invites);
+    await registerAs(call, {
+      username: 'Owner User', email: 'owner@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_AUTHOR,
+    });
+    const alice = await registerAs(call, {
+      username: 'Alice', email: 'alice@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    await registerAs(call, {
+      username: 'Éditeur', email: 'editeur@example.test', password: 'fixture-password', inviteCode: invites.AUTH_INVITE_REVIEWER,
+    });
+    const aliceSecondSession = await loginAs(call, { identifier: 'alice@example.test', password: 'fixture-password' });
+    await expect(await call('/api/state', { token: alice.token }));
+    const aliceNote = (await expect(await call('/api/comments', {
+      body: anchored('Beta sentence', { comment: 'Alice note' }), token: alice.token,
+    }), 201)).comment;
+
+    for (const bad of ['A', 'Bad\nUser', 'x'.repeat(41)]) {
+      await expect(await call('/api/auth/me', patch({ username: bad }, alice.token)), 400, 'ERR_USERNAME');
+    }
+    await expect(await call('/api/auth/me', patch({ username: 'owner user' }, alice.token)), 409, 'ERR_USER_EXISTS');
+    await expect(await call('/api/auth/me', patch({ username: 'éditeur' }, alice.token)), 409, 'ERR_USER_EXISTS');
+
+    const cased = await expect(await call('/api/auth/me', patch({ username: 'alice' }, alice.token)));
+    assert.equal(cased.currentUser, 'alice');
+    const renamed = await expect(await call('/api/auth/me', patch({ username: 'Alice Renamed' }, cased.token)));
+    assert.equal(renamed.currentUser, 'Alice Renamed');
+    assert.equal(renamed.currentRole, 'reviewer');
+    assert.equal(renamed.currentActorId, alice.currentActorId);
+    assert.equal(decodeToken(renamed.token).tv, 1);
+
+    const secondState = await expect(await call('/api/state', { token: aliceSecondSession.token }));
+    assert.equal(secondState.currentUser, 'Alice Renamed');
+    assert.ok(secondState.onlineUsers.includes('Alice Renamed'));
+    assert.ok(!secondState.onlineUsers.includes('Alice'));
+    assert.ok(!secondState.onlineUsers.includes('alice'));
+
+    await expect(await call('/api/comments/' + aliceNote.id, patch({ comment: 'Still editable' }, renamed.token)));
+    await expect(await call('/api/auth/login', { body: { identifier: 'Alice', password: 'fixture-password' } }), 401, 'ERR_CREDENTIALS');
+    const relogin = await loginAs(call, { identifier: 'Alice Renamed', password: 'fixture-password' });
+    assert.equal(relogin.currentActorId, alice.currentActorId);
+  });
+});
+
 test('Account provisioning enforces one owner and transfers ownership while revoking both sessions', async t => {
   const { call, db, sync } = fixture(t, 'accounts');
   const editor = { username: 'Editor', email: 'editor@test.invalid', password: 'initial-password', role: 'owner' };
@@ -452,10 +538,25 @@ for (const mode of ['passcode', 'accounts']) {
     await expect(await call(replyPath, { method: 'DELETE', token: reviewer.token }));
     const { reply: other } = await expect(await call(replies, { body: { text: 'Other reply' },
       token: author.token }), 201);
-    await expect(await call(replies + '/' + other.id, patch({ text: 'Moderated reply' }, owner.token)));
+    await expect(await call(replies + '/' + other.id, patch({ text: 'Moderated reply' }, owner.token)), 403, 'ERR_FORBIDDEN');
     await expect(await call(replies + '/' + other.id, { method: 'DELETE', token: owner.token }));
-    await expect(await call(path, patch({ title: 'Moderated title' }, owner.token)));
+    await expect(await call(path, patch({ title: 'Moderated title' }, owner.token)), 403, 'ERR_FORBIDDEN');
+    await expect(await call(path, patch({ status: 'dismissed', title: 'Moderated title' }, owner.token)), 403, 'ERR_FORBIDDEN');
+    await expect(await call(path, patch({ status: 'dismissed' }, owner.token)));
+    await expect(await call(replies + '/' + ai.id, patch({ text: 'No AI edit' }, owner.token)), 403, 'ERR_AI_COMMENT');
+    await expect(await call(replies + '/' + ai.id, { method: 'DELETE', token: owner.token }), 403, 'ERR_AI_COMMENT');
     await expect(await call(path, { method: 'DELETE', token: owner.token }));
+    const ownerThread = await expect(await call('/api/comments', {
+      body: anchored('Alpha sentence', { comment: 'Owner thread' }), token: owner.token,
+    }), 201);
+    const ownerThreadPath = '/api/comments/' + ownerThread.comment.id;
+    const ownerReply = await expect(await call(ownerThreadPath + '/replies', {
+      body: { text: 'Owner reply' }, token: owner.token,
+    }), 201);
+    await expect(await call(ownerThreadPath, patch({ title: 'Owner edited' }, owner.token)));
+    await expect(await call(ownerThreadPath + '/replies/' + ownerReply.reply.id, patch({ text: 'Owner reply edited' }, owner.token)));
+    await expect(await call(ownerThreadPath + '/replies/' + ownerReply.reply.id, { method: 'DELETE', token: owner.token }));
+    await expect(await call(ownerThreadPath, { method: 'DELETE', token: owner.token }));
     const own = await expect(await call('/api/comments', { body: anchored('Beta sentence'), token: reviewer.token }), 201);
     await expect(await call('/api/comments/' + own.comment.id, { method: 'DELETE', token: reviewer.token }));
     await expect(await sync('/api/sync/comments', { body: { comments: [{ id: 'system-note', ...anchored('Gamma') }] } }));

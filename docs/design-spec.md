@@ -48,16 +48,19 @@ Typography:
    - **Left**: Compact segmented pane toggles (`[TOC | PDF | Text | Notes]`) + `#sync-error` indicator (hidden when healthy).
    - **Center**: Status filter pill group (`[All | Open | Accepted | Dismissed]` with live counts), centered symmetrically across the full topbar width.
    - **Right**:
-     - `#btn-flush` / `#flush-status`: Owner Flush action pill / collaborator live status badge.
      - `#btn-history`: Clean clock-history icon button (`title="Revision History"`).
      - `#btn-download-pdf`: Clean download icon button (`title="Download PDF"`).
      - `#btn-lang`: Compact `EN / 中文` toggle button switching UI locale instantly without losing paper scroll or draft state.
      - `#collaborators`: Stacked overlapping 25px circular initials showing **other currently online collaborators** (never yourself) with deterministic pastel colors; hover shows full name.
      - `#user-menu-btn` (`#user-menu-wrap`): Compact user avatar + display name + chevron trigger opening a WAI-ARIA `#user-menu` popover with full identity metadata (`#user-role-badge`, `#user-mode-badge`) and mode-/role-matched actions (`Edit name` in `none`, `Share Links` / `Sign out` in `passcode`, `Manage Users` / `Share Links` / `Sign out` in `accounts`).
-2. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
+2. **Notes Pane Header & Flush Popover (`#margin-pane .margin-header`)**:
+   - **Row 1 (`.margin-header-top`)**: Left `.margin-summary` (`NOTES` title + `#margin-count`), right `.margin-header-actions` holding Owner `#btn-flush` + `#flush-badge` (or collaborator `#flush-status` badge when active) and mobile sheet close button `#btn-close-sheet`.
+   - **Row 2 (`.margin-navigation`)**: Left-aligned `#btn-first-pending` and `#btn-next-pending` navigation buttons.
+   - **Confirmation Popover (`#flush-dialog.flush-popover`)**: Non-modal viewport-clamped popover anchored directly beneath `#btn-flush`, with two-step note entry / cancellation, outside-click dismissal, and `Escape` focus restoration.
+3. **Optional Demo Ribbon (`34px` slim bar, visible only when `window.FINELEAF_DEMO === true`)**:
    - Left: `DEMO` badge.
    - Right: `← Overview` link (`../`), `Reset Demo` button, and `GitHub` link.
-3. **Resizers & Overlay Scrollbars**:
+4. **Resizers & Overlay Scrollbars**:
    - Overleaf-style `7px` draggable splitters between visible panes (double-click or `Home` resets defaults).
    - Zero-layout-width translucent overlay scrollbars (`.scroll-thumb`) on TOC, PDF, Paper, and Margin Notes.
 

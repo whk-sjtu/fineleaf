@@ -70,12 +70,21 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     overlayScrollbar($('toc-sidebar'), tocNav, 'toc'),
     overlayScrollbar($('margin-canvas'), null, 'notes'),
   ];
+  const flushDialog = $('flush-dialog');
+  const flushButton = $('btn-flush');
   const layout = reviewLayout(p => {
     viewer.layout(p);
     navigation.schedulePosition();
     scrollbars.forEach(schedule => schedule());
+    if (!p.notes) closeFlushPopover({ restoreFocus: false });
+    else if (flushDialog.open) positionFlushPopover();
   }, demo ? {toc:true, pdf:true, text:true, notes:true} : undefined);
   const marginCanvas = $('margin-canvas');
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (flushDialog.open) positionFlushPopover();
+    }).observe($('margin-pane'));
+  }
   const firstPendingButton = $('btn-first-pending');
   const nextPendingButton = $('btn-next-pending');
   const selectionBtn = $('selection-btn');
@@ -414,8 +423,6 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
   });
 
-  const flushDialog = $('flush-dialog');
-  const flushButton = $('btn-flush');
   let activeFlush = null, lastFlush = null, flushRequest = null, flushEpoch = 0;
   let flushCounts = { accepted: 0, open: 0 };
 
@@ -429,8 +436,65 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
   }
 
+  function positionFlushPopover() {
+    if (!flushDialog.open) return;
+    const btnRect = flushButton.getBoundingClientRect();
+    if (flushButton.hidden || btnRect.width === 0 || btnRect.height === 0) {
+      closeFlushPopover({ restoreFocus: false });
+      return;
+    }
+    const margin = 8;
+    const gap = 6;
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    flushDialog.style.maxHeight = '';
+    const popRect = flushDialog.getBoundingClientRect();
+    const left = Math.max(margin, Math.min(btnRect.right - popRect.width, vw - margin - popRect.width));
+    const spaceBelow = Math.max(0, vh - margin - (btnRect.bottom + gap));
+    const spaceAbove = Math.max(0, btnRect.top - gap - margin);
+    let top;
+    if (popRect.height <= spaceBelow || spaceBelow >= spaceAbove) {
+      const maxH = Math.max(120, Math.floor(spaceBelow));
+      flushDialog.style.maxHeight = `${maxH}px`;
+      const actualH = Math.min(popRect.height, maxH);
+      top = Math.max(margin, Math.min(btnRect.bottom + gap, vh - margin - actualH));
+    } else {
+      const maxH = Math.max(120, Math.floor(spaceAbove));
+      flushDialog.style.maxHeight = `${maxH}px`;
+      const clampedH = Math.min(flushDialog.getBoundingClientRect().height, maxH);
+      top = Math.max(margin, btnRect.top - gap - clampedH);
+    }
+    flushDialog.style.left = `${Math.round(left)}px`;
+    flushDialog.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeFlushPopover({ restoreFocus = false } = {}) {
+    flushButton.setAttribute('aria-expanded', 'false');
+    if (flushDialog.open) flushDialog.close();
+    if (restoreFocus && !flushButton.hidden && !flushButton.disabled && flushButton.offsetParent !== null) {
+      flushButton.focus({ preventScroll: true });
+    }
+  }
+
+  function openFlushPopover() {
+    if (!canManageWorkspace(auth?.currentRole)) return;
+    userMenu.close({ restoreFocus: false });
+    $('flush-note').value = '';
+    showFlushError();
+    flushDialog.show();
+    flushButton.setAttribute('aria-expanded', 'true');
+    renderFlush();
+    if (!$('flush-note-field').hidden && !$('flush-note').disabled) {
+      $('flush-note').focus({ preventScroll: true });
+    } else if (!$('flush-cancel').hidden && !$('flush-cancel').disabled) {
+      $('flush-cancel').focus({ preventScroll: true });
+    } else {
+      $('flush-close').focus({ preventScroll: true });
+    }
+  }
+
   function resetFlushDialog() {
-    flushDialog.close();
+    closeFlushPopover({ restoreFocus: false });
     $('flush-note').value = '';
     $('flush-result').textContent = '';
     showFlushError();
@@ -469,6 +533,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     $('flush-submit').hidden = !!status;
     $('flush-cancel').hidden = status !== 'queued';
     for (const id of ['flush-submit', 'flush-cancel', 'flush-note']) $(id).disabled = !!flushRequest;
+    positionFlushPopover();
   }
 
   function syncFlushState(state) {
@@ -477,14 +542,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     renderFlush();
   }
 
+  flushDialog.addEventListener('close', () => flushButton.setAttribute('aria-expanded', 'false'));
   flushButton.addEventListener('click', () => {
-    if (!canManageWorkspace(auth?.currentRole)) return;
-    $('flush-note').value = '';
-    showFlushError();
-    flushDialog.showModal();
-    renderFlush();
+    if (flushDialog.open) closeFlushPopover({ restoreFocus: false });
+    else openFlushPopover();
   });
-  $('flush-close').addEventListener('click', () => flushDialog.close());
+  $('flush-close').addEventListener('click', () => closeFlushPopover({ restoreFocus: true }));
   $('flush-form').addEventListener('submit', event => {
     event.preventDefault();
     if (!activeFlush) changeFlush();
@@ -492,6 +555,29 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
   $('flush-cancel').addEventListener('click', () => {
     if (activeFlush?.status === 'queued') changeFlush(activeFlush.id);
   });
+  $('user-menu-btn').addEventListener('keydown', (event) => {
+    if (flushDialog.open && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
+      closeFlushPopover({ restoreFocus: false });
+    }
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (flushDialog.open && !flushDialog.contains(event.target) && !flushButton.contains(event.target)) {
+      closeFlushPopover({ restoreFocus: false });
+    }
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && flushDialog.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFlushPopover({ restoreFocus: true });
+    }
+  }, true);
+  window.addEventListener('resize', () => {
+    if (flushDialog.open) positionFlushPopover();
+  });
+  window.addEventListener('scroll', (event) => {
+    if (flushDialog.open && !flushDialog.contains(event.target)) positionFlushPopover();
+  }, true);
 
   async function changeFlush(id) {
     if (flushRequest || !canManageWorkspace(auth?.currentRole)) return;
@@ -506,7 +592,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
       if (auth !== session) return;
       flushEpoch++;
       activeFlush = id ? null : result.flush;
-      flushDialog.close();
+      closeFlushPopover({ restoreFocus: true });
     } catch (error) {
       if (auth !== session) return;
       const code = error.code || 'ERR_INTERNAL';

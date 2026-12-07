@@ -16,10 +16,13 @@ import {
 test('detectAiProvider recognizes all 15 preset providers by author.name', () => {
   const cases = [
     ['Gemini', 'gemini'],
+    ['Gemini 4 Neon', 'gemini'],
     ['Google Reviewer', 'gemini'],
     ['Antigravity', 'gemini'],
     ['OpenAI', 'openai'],
     ['GPT-5', 'openai'],
+    ['GPT-6.2 Astra', 'openai'],
+    ['GPT6.2 Astra', 'openai'],
     ['ChatGPT', 'openai'],
     ['Codex', 'openai'],
     ['o1', 'openai'],
@@ -28,6 +31,7 @@ test('detectAiProvider recognizes all 15 preset providers by author.name', () =>
     ['Claude', 'claude'],
     ['Anthropic', 'claude'],
     ['Claude Opus', 'claude'],
+    ['Claude Opus 5.5', 'claude'],
     ['Sonnet 4', 'claude'],
     ['Haiku', 'claude'],
     ['Grok', 'grok'],
@@ -66,9 +70,9 @@ test('detectAiProvider recognizes all 15 preset providers by author.name', () =>
 
 test('detectAiProvider recognizes all 15 preset providers by author.model', () => {
   const cases = [
-    ['gemini-2.5-pro', 'gemini'],
-    ['gpt-6.2-sol', 'openai'],
-    ['claude-3-7-sonnet', 'claude'],
+    ['gemini-4-neon', 'gemini'],
+    ['gpt-6.2-astra', 'openai'],
+    ['claude-opus-5-5', 'claude'],
     ['grok-3', 'grok'],
     ['muse-1', 'muse'],
     ['deepseek-r1', 'deepseek'],
@@ -161,7 +165,7 @@ test('humanInitial and applyHumanAvatar handle ASCII, CJK, surrogate-pair emoji,
   assert.ok(markup.includes(`data-avatar-tone="${humanTone('<Bob & "Co">')}"`));
   assert.ok(markup.includes('>&lt;<'));
 
-  const aiHtml = buildAuthorMarkup({ type: 'ai', name: 'Codex', model: 'gpt-6.2-sol' });
+  const aiHtml = buildAuthorMarkup({ type: 'ai', name: 'GPT-6.2 Astra', model: 'gpt-6.2-astra' });
   assert.ok(aiHtml.includes('class="cc-author cc-author-ai" data-provider="openai"'));
   assert.ok(aiHtml.includes('class="avatar avatar-ai" data-provider="openai"'));
 });

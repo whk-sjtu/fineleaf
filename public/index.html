@@ -97,11 +97,6 @@
       </div>
 
       <div class="topbar-right">
-        <button type="button" id="btn-flush" class="btn-ghost flush-button" aria-haspopup="dialog" hidden>
-          <span id="flush-label" data-i18n="flush"></span>
-          <span id="flush-badge" class="flush-badge"></span>
-        </button>
-        <span id="flush-status" class="flush-status" role="status" hidden></span>
         <button type="button" id="btn-history" class="icon-btn" data-i18n-title="history" data-i18n-aria-label="history">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5"/><path d="M3.5 10a8.5 8.5 0 1 1 .8 6"/><path d="M12 7v5l3.5 2"/></svg>
         </button>
@@ -194,14 +189,23 @@
       <!-- Right Margin Annotations (Desktop Rail / Mobile Bottom Sheet) -->
       <aside class="margin-pane" id="margin-pane">
         <div class="margin-header">
+          <div class="margin-header-top">
+            <div class="margin-summary">
+              <span class="margin-title" data-i18n="notes"></span>
+              <span class="margin-sub" id="margin-count">0</span>
+            </div>
+            <div class="margin-header-actions">
+              <button type="button" id="btn-flush" class="btn-ghost flush-button" aria-haspopup="dialog" aria-expanded="false" aria-controls="flush-dialog" hidden>
+                <span id="flush-label" data-i18n="flush"></span>
+                <span id="flush-badge" class="flush-badge"></span>
+              </button>
+              <span id="flush-status" class="flush-status" role="status" hidden></span>
+              <button type="button" id="btn-close-sheet" class="icon-btn mobile-only" data-i18n-aria-label="closeNotes">✕</button>
+            </div>
+          </div>
           <div class="margin-navigation">
             <button type="button" id="btn-first-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="firstPending"></button>
             <button type="button" id="btn-next-pending" class="cc-act-btn" disabled data-i18n-title="noPending" data-i18n="nextPending"></button>
-          </div>
-          <div class="margin-summary">
-            <button type="button" id="btn-close-sheet" class="icon-btn mobile-only" data-i18n-aria-label="closeNotes">✕</button>
-            <span class="margin-title" data-i18n="notes"></span>
-            <span class="margin-sub" id="margin-count">0</span>
           </div>
         </div>
         <div class="margin-canvas" id="margin-canvas"></div>
@@ -322,7 +326,7 @@
     </div>
   </div>
 
-  <dialog id="flush-dialog" class="auth-card workspace-dialog" aria-labelledby="flush-heading">
+  <dialog id="flush-dialog" class="flush-popover" aria-labelledby="flush-heading">
     <h2 id="flush-heading" data-i18n="flush"></h2>
     <p id="flush-counts" class="flush-counts"></p>
     <p id="flush-dialog-status" class="flush-status" role="status" hidden></p>

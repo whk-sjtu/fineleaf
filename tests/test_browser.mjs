@@ -175,6 +175,71 @@ async function checkMenuViewportBounds(page, label) {
   await closeUserMenu(page);
 }
 
+async function checkFlushPopover(page, label, { allowAbove = false, outsideSelector = '.margin-header .margin-title' } = {}) {
+  await countIs(page, '.topbar #btn-flush, .topbar #flush-status', 0);
+  await visible(page, '#margin-pane .margin-header #btn-flush');
+  const headerMetrics = await page.evaluate(() => {
+    const header = document.querySelector('#margin-pane .margin-header').getBoundingClientRect();
+    const topRow = document.querySelector('#margin-pane .margin-header-top').getBoundingClientRect();
+    const navRow = document.querySelector('#margin-pane .margin-navigation').getBoundingClientRect();
+    const summary = document.querySelector('#margin-pane .margin-summary').getBoundingClientRect();
+    const flushBtn = document.querySelector('#btn-flush').getBoundingClientRect();
+    return { header, topRow, navRow, summary, flushBtn };
+  });
+  assert.ok(headerMetrics.topRow.bottom <= headerMetrics.navRow.top + 1,
+    `${label}: .margin-header-top should sit above .margin-navigation (${JSON.stringify(headerMetrics)})`);
+  assert.ok(headerMetrics.summary.right <= headerMetrics.flushBtn.left + 1,
+    `${label}: .margin-summary must sit left of #btn-flush (${JSON.stringify(headerMetrics)})`);
+  assert.ok(headerMetrics.flushBtn.right <= headerMetrics.header.right + 1,
+    `${label}: #btn-flush exceeds .margin-header right edge (${JSON.stringify(headerMetrics)})`);
+  await noOverflow(page, workspace);
+
+  const flushBtn = page.locator('#btn-flush');
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+  await countIs(page, '#flush-dialog[open]', 0);
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'true');
+  const pop = await page.evaluate(() => {
+    const btn = document.getElementById('btn-flush').getBoundingClientRect();
+    const dialog = document.getElementById('flush-dialog');
+    const rect = dialog.getBoundingClientRect();
+    return {
+      btn,
+      rect,
+      position: getComputedStyle(dialog).position,
+      vw: document.documentElement.clientWidth,
+      vh: document.documentElement.clientHeight,
+    };
+  });
+  assert.equal(pop.position, 'fixed', `${label}: #flush-dialog must use position:fixed`);
+  assert.ok(pop.rect.left >= 7.5 && pop.rect.right <= pop.vw - 7.5 && pop.rect.top >= 7.5 && pop.rect.bottom <= pop.vh - 7.5,
+    `${label}: #flush-dialog exceeds viewport bounds: ${JSON.stringify(pop)}`);
+  const belowOk = pop.rect.top >= pop.btn.bottom - 1 && pop.rect.top <= pop.btn.bottom + 14;
+  const aboveOk = pop.rect.bottom <= pop.btn.top + 1 && pop.rect.bottom >= pop.btn.top - 14;
+  assert.ok(belowOk || (allowAbove && aboveOk),
+    `${label}: #flush-dialog not anchored near #btn-flush: ${JSON.stringify(pop)}`);
+
+  await flushBtn.click();
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  await page.keyboard.press('Escape');
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'btn-flush',
+    `${label}: Escape must restore focus to #btn-flush`);
+
+  await flushBtn.click();
+  await visible(page, '#flush-dialog[open]');
+  await page.locator(outsideSelector).click();
+  await countIs(page, '#flush-dialog[open]', 0);
+  assert.equal(await flushBtn.getAttribute('aria-expanded'), 'false');
+}
+
 async function readAvatarStyle(locator) {
   return locator.evaluate(el => {
     const style = getComputedStyle(el);
@@ -888,7 +953,15 @@ async function checkFlushUi(origin) {
       await page.setViewportSize({width, height});
       await checkTopbarCentering(page, `live owner ${width}x${height}`);
       await checkMenuViewportBounds(page, `live owner ${width}x${height}`);
+      await checkFlushPopover(page, `live owner ${width}x${height}`);
     }
+    // Hiding the Notes pane while the popover is open dismisses #flush-dialog cleanly
+    await page.locator('#btn-flush').click();
+    await visible(page, '#flush-dialog[open]');
+    await page.locator('#btn-toggle-notes').click();
+    await countIs(page, '#flush-dialog[open]', 0);
+    await page.locator('#btn-toggle-notes').click();
+    await visible(page, '#margin-pane .margin-header #btn-flush');
     const {comments} = await sync('/api/state');
     const accepted = comments.filter(comment => comment.status === 'accepted').length;
     const open = comments.filter(comment => comment.status === 'open').length;
@@ -954,13 +1027,16 @@ async function checkFlushUi(origin) {
     await checkedPage(async page => {
       await page.goto(origin + '/?lang=en');
       await signIn(page, role, passcode);
+      await countIs(page, '.topbar #btn-flush, .topbar #flush-status', 0);
       assert.equal(await page.locator('#btn-flush').isVisible(), false);
       assert.equal(await page.locator('#flush-cancel').isVisible(), false);
       if (role === 'Author') {
-        await textIs(page, '#flush-status', 'Queued');
+        await visible(page, '#margin-pane .margin-header #flush-status');
+        await textIs(page, '#margin-pane .margin-header #flush-status', 'Queued');
         ({flush: running} = await sync('/api/sync/flushes/claim', {}));
       }
-      await textIs(page, '#flush-status', 'Syncing…');
+      await visible(page, '#margin-pane .margin-header #flush-status');
+      await textIs(page, '#margin-pane .margin-header #flush-status', 'Syncing…');
     });
   }
   await sync('/api/sync/flushes/' + running.id + '/complete', {status:'completed', summary:'Browser check complete.'});
@@ -985,7 +1061,7 @@ try {
   assert.equal(attention.acceptedBy, 'You');
   assert.equal(abstract.acceptedSource, 'r-abs-opt1');
   assert.deepEqual(abstract.replies.map(reply => [reply.id, reply.author.name]), [
-    ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'Codex'], ['r-abs-opt2', 'Codex'],
+    ['r-abs-pushback', 'Alice'], ['r-abs-opt1', 'GPT-6.2 Astra'], ['r-abs-opt2', 'GPT-6.2 Astra'],
   ]);
   for (const [index, reply] of abstract.replies.slice(1).entries()) {
     assert.equal(reply.author.type, 'ai');
@@ -1611,18 +1687,23 @@ try {
         page.locator('.comment-card[data-comment-id="d-abs-1"] .reply-item .cc-avatar').first(),
         'Demo Alice collaborator/reply',
       );
-      for (const [commentId, provider] of [
-        ['d-abs-1', 'openai'],
-        ['d-eq-1', 'claude'],
-        ['d-attn-1', 'gemini'],
-        ['d-fn-1', 'generic'],
+      for (const [commentId, provider, expectedAuthor] of [
+        ['d-abs-1', 'openai', 'GPT-6.2 Astra'],
+        ['d-eq-1', 'claude', 'Claude Opus 5.5'],
+        ['d-attn-1', 'gemini', 'Gemini 4 Neon'],
+        ['d-fn-1', 'gemini', 'Gemini 4 Neon'],
+        ['d-res-1', 'openai', 'GPT-6.2 Astra'],
       ]) {
         const threadCard = page.locator(`.comment-card[data-comment-id="${commentId}"]`);
         await threadCard.locator('.cc-title').click();
-        const icon = threadCard.locator(`.cc-author-ai[data-provider="${provider}"] .avatar-ai[data-provider="${provider}"] svg`);
+        const author = threadCard.locator(`.cc-author-ai[data-provider="${provider}"]`);
+        const icon = author.locator(`.avatar-ai[data-provider="${provider}"] svg`);
         await icon.first().waitFor();
         const box = await icon.first().boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0, `Missing SVG box for ${commentId} (${provider})`);
+        const names = await author.allInnerTexts();
+        assert.ok(names.some(text => text.trim() === expectedAuthor),
+          `Expected "${expectedAuthor}" in ${commentId}, got ${JSON.stringify(names)}`);
       }
 
       // Accepted tag is first/left of category tag, Accepted by You, Proposed & equal-width Accept/Undo (EN & ZH)
@@ -1699,6 +1780,7 @@ try {
       await checkMath(page);
       await checkPaperStructure(page);
       await checkSeededQuotes(page);
+      await checkFlushPopover(page, 'demo 1440x900');
       await textIs(page, '#flush-badge', '5');
       await page.locator('#btn-flush').click();
       await textIs(page, '#flush-counts', 'Accepted edits: 2 · Open threads: 3');
@@ -1860,6 +1942,7 @@ try {
           await visible(page, '#pdf-pages canvas');
           await visible(page, '#pdf-pages .pdf-highlight');
           if (width === 1280 || width === 1024) {
+            await checkFlushPopover(page, `demo ${width}x${height}`);
             const checkNoTruncate = width === 1280;
             await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-3', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-3`});
             await checkSuggestionHeaderRow(page, 'd-attn-1', 'r-attn-1', {checkNoTruncate, label:`demo ${width}x${height} EN r-attn-1`});
@@ -1881,9 +1964,20 @@ try {
           await visible(page, '#btn-mobile-comments');
           await page.locator('#btn-mobile-comments').click();
           await visible(page, '.mobile-sheet-open #margin-pane');
-          await noOverflow(page, workspace);
-          await page.locator('#btn-close-sheet').click();
-          await visible(page, '#btn-mobile-comments');
+          if (width === 390) {
+            await checkFlushPopover(page, 'demo mobile 390x844', {allowAbove:true});
+            await visible(page, '.mobile-sheet-open #margin-pane');
+            await page.locator('#btn-flush').click();
+            await visible(page, '#flush-dialog[open]');
+            await page.locator('#btn-close-sheet').click();
+            await countIs(page, '#flush-dialog[open]', 0);
+            await visible(page, '#btn-mobile-comments');
+            await noOverflow(page, workspace);
+          } else {
+            await noOverflow(page, workspace);
+            await page.locator('#btn-close-sheet').click();
+            await visible(page, '#btn-mobile-comments');
+          }
           await page.locator('#btn-toggle-pdf').click();
           await visible(page, '#pdf-toolbar');
           const pane = await page.locator('#pdf-pane').boundingBox();

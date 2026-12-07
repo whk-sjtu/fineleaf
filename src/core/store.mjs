@@ -12,15 +12,9 @@ const optionalStrings = (object, keys) => keys.every(key => object[key] == null 
 
 async function ensurePresenceTable(db) {
   if (presenceReady.has(db)) return;
-  const columns = await db.prepare('PRAGMA table_info(review_presence)').all();
-  if (!columns.results.some(col => col.name === 'actor_id')) {
-    await db.batch([
-      db.prepare('DROP TABLE IF EXISTS review_presence'),
-      db.prepare(`CREATE TABLE IF NOT EXISTS review_presence (
-        actor_id TEXT PRIMARY KEY, username TEXT NOT NULL, seen_at INTEGER NOT NULL
-      )`),
-    ]);
-  }
+  await db.prepare(`CREATE TABLE IF NOT EXISTS review_presence_actors (
+    actor_id TEXT PRIMARY KEY, username TEXT NOT NULL, seen_at INTEGER NOT NULL
+  )`).run();
   presenceReady.add(db);
 }
 
@@ -29,8 +23,8 @@ export async function touchPresence(db, user) {
   await ensurePresenceTable(db);
   const now = Date.now(), cutoff = now - 12_000;
   await db.batch([
-    db.prepare('DELETE FROM review_presence WHERE seen_at < ?').bind(cutoff),
-    db.prepare(`INSERT INTO review_presence VALUES(?,?,?) ON CONFLICT(actor_id)
+    db.prepare('DELETE FROM review_presence_actors WHERE seen_at < ?').bind(cutoff),
+    db.prepare(`INSERT INTO review_presence_actors VALUES(?,?,?) ON CONFLICT(actor_id)
       DO UPDATE SET username=excluded.username, seen_at=excluded.seen_at`).bind(user.actorId, user.username, now),
   ]);
 }
@@ -40,19 +34,19 @@ export async function listPresence(db, user) {
   const now = Date.now(), cutoff = now - 12_000;
   if (user && !user.sync) {
     const [, , { results }] = await db.batch([
-      db.prepare('DELETE FROM review_presence WHERE seen_at < ?').bind(cutoff),
-      db.prepare(`INSERT INTO review_presence VALUES(?,?,?) ON CONFLICT(actor_id)
+      db.prepare('DELETE FROM review_presence_actors WHERE seen_at < ?').bind(cutoff),
+      db.prepare(`INSERT INTO review_presence_actors VALUES(?,?,?) ON CONFLICT(actor_id)
         DO UPDATE SET username=excluded.username, seen_at=excluded.seen_at`).bind(user.actorId, user.username, now),
-      db.prepare('SELECT DISTINCT username FROM review_presence WHERE seen_at >= ? ORDER BY username').bind(cutoff),
+      db.prepare('SELECT DISTINCT username FROM review_presence_actors WHERE seen_at >= ? ORDER BY username').bind(cutoff),
     ]);
     return results.map(row => row.username);
   }
   if (user) {
-    const { results } = await db.prepare('SELECT DISTINCT username FROM review_presence WHERE seen_at >= ? ORDER BY username')
+    const { results } = await db.prepare('SELECT DISTINCT username FROM review_presence_actors WHERE seen_at >= ? ORDER BY username')
       .bind(cutoff).all();
     return results.map(row => row.username);
   }
-  const { results } = await db.prepare('SELECT DISTINCT actor_id FROM review_presence WHERE seen_at >= ? ORDER BY actor_id')
+  const { results } = await db.prepare('SELECT DISTINCT actor_id FROM review_presence_actors WHERE seen_at >= ? ORDER BY actor_id')
     .bind(cutoff).all();
   return results.map(row => row.actor_id);
 }
@@ -196,7 +190,8 @@ export async function importSnapshot(db, snapshot) {
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
   if (schemaVersion !== 2 || !Number.isSafeInteger(revision) || revision < 0 ||
       ![comments, replies, audit, users].every(Array.isArray)) invalid();
-  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence', 'flushes']
+  await ensurePresenceTable(db);
+  const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence_actors', 'flushes']
     .map(table => db.prepare('DELETE FROM review_' + table));
   writes.push(...restoreFlushes(db, flushes, revision, invalid));
   function insert(sql, rows) {

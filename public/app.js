@@ -136,6 +136,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
 
   async function request(url, options = {}, retry = true) {
     const session = auth;
+    const sessionId = authSessionId;
     const headers = new Headers(options.headers);
     if (options.body) headers.set('Content-Type', 'application/json');
     if (session?.token) headers.set('Authorization', `Bearer ${session.token}`);
@@ -148,14 +149,19 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     }
     if (response.ok) return response;
     const {code, commentId} = await response.json().catch(() => ({}));
-    if (code === 'ERR_UNAUTHORIZED' && session === auth && retry) {
-      if (config?.authMode === 'none') {
-        guestRefresh ??= signIn('guest', {username:session?.currentUser}, {keepSession:true}).finally(() => { guestRefresh = null; });
-        await guestRefresh;
-        return request(url, options, false);
+    if (code === 'ERR_UNAUTHORIZED' && retry) {
+      if (config?.authMode === 'none' && auth && authSessionId === sessionId) {
+        if (session === auth) {
+          guestRefresh ??= signIn('guest', {username:session?.currentUser}, {keepSession:true}).finally(() => { guestRefresh = null; });
+          await guestRefresh;
+        } else if (guestRefresh) {
+          await guestRefresh;
+        }
+        if (auth && authSessionId === sessionId) return request(url, options, false);
+      } else if (session === auth) {
+        saveAuth(null);
+        showAuthGate(code);
       }
-      saveAuth(null);
-      showAuthGate(code);
     }
     throw Object.assign(new Error(code || 'ERR_INTERNAL'), {code, commentId});
   }
@@ -663,6 +669,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         body: JSON.stringify({ username: $('name-input').value }),
       });
       if (!auth || authSessionId !== sessionId || seq !== nameRequestSeq) return;
+      mutationEpoch++;
       saveAuth(res);
       renderIdentity();
       updatePendingButtons();

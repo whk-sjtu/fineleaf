@@ -66,6 +66,7 @@ async function checkedPage(run, options = {}) {
     invalidPasscode = false,
     renameConflict = false,
     expiredNoneRename = false,
+    expectedUnauthorizedPaths = [],
     permissions = [],
     locale = 'en-US',
     workflowMediaPrefix,
@@ -77,11 +78,13 @@ async function checkedPage(run, options = {}) {
   let expectedUnauthorized = 0;
   let expectedRenameConflicts = 0;
   let expectedExpiredRenames = 0;
+  const matchedUnauthorizedPaths = [];
   function expectedErrorStatus(url, status) {
     const pathname = new URL(url).pathname;
     if (invalidPasscode && status === 401 && pathname === '/api/auth/login') return 'passcode';
     if (renameConflict && status === 409 && pathname === '/api/auth/me') return 'rename';
     if (expiredNoneRename && status === 401 && pathname === '/api/auth/me') return 'expiredNoneRename';
+    if (status === 401 && expectedUnauthorizedPaths.includes(pathname)) return 'expected401:' + pathname;
     return null;
   }
   page.on('pageerror', error => errors.push('pageerror ' + error.message));
@@ -107,6 +110,7 @@ async function checkedPage(run, options = {}) {
     if (kind === 'passcode') expectedUnauthorized++;
     else if (kind === 'rename') expectedRenameConflicts++;
     else if (kind === 'expiredNoneRename') expectedExpiredRenames++;
+    else if (kind?.startsWith('expected401:')) matchedUnauthorizedPaths.push(kind.slice('expected401:'.length));
     else if (response.status() >= 400) errors.push(response.status() + ' ' + response.url());
   });
   try {
@@ -115,10 +119,12 @@ async function checkedPage(run, options = {}) {
     assert.equal(expectedUnauthorized, invalidPasscode ? 1 : 0);
     assert.equal(expectedRenameConflicts, renameConflict ? 1 : 0);
     assert.equal(expectedExpiredRenames, expiredNoneRename ? 1 : 0);
+    assert.deepEqual(matchedUnauthorizedPaths.slice().sort(), expectedUnauthorizedPaths.slice().sort());
   } catch (error) {
     const diagnostics = await page.evaluate(() => ({
       title:document.title,
       toast:document.querySelector('#toast:not([hidden])')?.textContent,
+      nameError:document.querySelector('#name-error:not([hidden])')?.textContent,
       pdf:document.querySelector('#pdf-status:not([hidden])')?.textContent,
     })).catch(() => ({}));
     throw new Error(JSON.stringify({url:page.url(), diagnostics, errors}), {cause:error});
@@ -1179,21 +1185,112 @@ try {
       await openUserMenu(page);
       await page.locator('#btn-edit-name').click();
       await visible(page, '#name-dialog');
+      let expiredMe = false;
       await page.route('**/api/auth/me', async route => {
+        if (expiredMe || route.request().method() !== 'PATCH') return route.fallback();
+        expiredMe = true;
         await route.fulfill({
           status: 401,
           contentType: 'application/json',
           body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
         });
-      }, { times: 1 });
+      });
       await page.locator('#name-input').fill('Ada Refreshed');
       await page.locator('#name-save').click();
       await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await page.unroute('**/api/auth/me');
       await textIs(page, '#user-name-label', 'Ada Refreshed');
       await page.reload();
       await textIs(page, '#user-name-label', 'Ada Refreshed');
     }, {viewport:{width:1440, height:900}, expiredNoneRename:true});
     console.log('PASS live none: expired guest session refreshes and preserves completed rename');
+
+    // Concurrent state poll guest refresh before rename receives 401 + delayed pre-rename poll cannot restore old name
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en');
+      await visible(page, '#app');
+
+      const renameStarted = Promise.withResolvers();
+      const releaseRename401 = Promise.withResolvers();
+      let interceptedMe = false;
+      await page.route('**/api/auth/me', async route => {
+        if (interceptedMe || route.request().method() !== 'PATCH') return route.fallback();
+        interceptedMe = true;
+        renameStarted.resolve();
+        await releaseRename401.promise;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      });
+      let interceptedState401 = false;
+      await page.route('**/api/state', async route => {
+        if (interceptedState401 || route.request().method() !== 'GET') return route.fallback();
+        interceptedState401 = true;
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'ERR_UNAUTHORIZED', error: 'Expired' }),
+        });
+      });
+
+      const guestRefreshDone = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/auth/guest' && response.status() === 200);
+      await openUserMenu(page);
+      await page.locator('#btn-edit-name').click();
+      await visible(page, '#name-dialog');
+      await page.locator('#name-input').fill('Ada After Poll Refresh');
+      try {
+        await page.locator('#name-save').click();
+        await renameStarted.promise;
+        await guestRefreshDone;
+      } finally {
+        releaseRename401.resolve();
+      }
+      await page.locator('#name-dialog').waitFor({state:'hidden'});
+      await page.unroute('**/api/auth/me');
+      await page.unroute('**/api/state');
+      await textIs(page, '#user-name-label', 'Ada After Poll Refresh');
+
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada After Poll Refresh');
+
+      // Delayed pre-rename GET /api/state poll cannot overwrite Ada Kept back to Ada After Poll Refresh
+      const pollReady = Promise.withResolvers();
+      const releasePoll = Promise.withResolvers();
+      let interceptedPoll = false;
+      await page.route('**/api/state', async route => {
+        if (interceptedPoll || route.request().method() !== 'GET') return route.fallback();
+        interceptedPoll = true;
+        const response = await route.fetch();
+        pollReady.resolve(response.status());
+        await releasePoll.promise;
+        await route.fulfill({ response });
+      });
+      const delayedPollDelivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/state');
+      try {
+        assert.equal(await pollReady.promise, 200);
+        await openUserMenu(page);
+        await page.locator('#btn-edit-name').click();
+        await visible(page, '#name-dialog');
+        await page.locator('#name-input').fill('Ada Kept');
+        await page.locator('#name-save').click();
+        await page.locator('#name-dialog').waitFor({state:'hidden'});
+        await textIs(page, '#user-name-label', 'Ada Kept');
+      } finally {
+        releasePoll.resolve();
+      }
+      await (await delayedPollDelivered).finished();
+      await page.unroute('**/api/state');
+      await page.waitForTimeout(50);
+      await textIs(page, '#user-name-label', 'Ada Kept');
+      const storedUser = await page.evaluate(() => JSON.parse(localStorage.getItem('fineleaf_auth') || 'null')?.currentUser);
+      assert.equal(storedUser, 'Ada Kept');
+      await page.reload();
+      await textIs(page, '#user-name-label', 'Ada Kept');
+    }, {viewport:{width:1440, height:900}, expectedUnauthorizedPaths:['/api/auth/me', '/api/state']});
+    console.log('PASS live none: concurrent poll refresh before rename 401 and delayed poll epoch guard');
   } finally {
     await new Promise(done => none.close(done));
   }
@@ -1360,12 +1457,15 @@ try {
 
       const renameReady = Promise.withResolvers();
       const renameRelease = Promise.withResolvers();
+      let renameIntercepted = false;
       await page.route('**/api/auth/me', async route => {
+        if (renameIntercepted || route.request().method() !== 'PATCH') return route.fallback();
+        renameIntercepted = true;
         const response = await route.fetch();
         renameReady.resolve(response.status());
         await renameRelease.promise;
         await route.fulfill({ response });
-      }, { times: 1 });
+      });
       const renameDelivered = page.waitForResponse('**/api/auth/me');
       await openUserMenu(page);
       await page.locator('#btn-edit-name').click();
@@ -1385,6 +1485,9 @@ try {
       await (await renameDelivered).finished();
       await visible(page, '#auth-gate');
       assert.equal(await page.locator('#app').isVisible(), false);
+      await page.reload();
+      await visible(page, '#auth-gate');
+      assert.equal(await page.evaluate(() => localStorage.getItem('fineleaf_auth')), null);
     }, {viewport:{width:1440, height:900}});
     console.log('PASS live passcode owner: an in-flight rename response is discarded after sign-out');
     await checkedPage(async page => {

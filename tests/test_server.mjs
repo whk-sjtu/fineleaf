@@ -10,7 +10,7 @@ import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe } from '../src/core/anchors.mjs';
 import { formatShareFragment, parseShareFragment } from '../src/core/roles.mjs';
-import { importSnapshot } from '../src/core/store.mjs';
+import { importSnapshot, listPresence, touchPresence } from '../src/core/store.mjs';
 
 test('inline math markup preserves source text for anchors', () => {
   assert.equal(plain('For <span class="math-inline" data-latex="x&#x27; &lt; y">$x&#x27; &lt; y$</span>.'),
@@ -494,10 +494,39 @@ test('PATCH /api/auth/me updates display names across none, passcode and account
   });
 
   await t.test('tracks online presence by actor ID across shared display names and legacy presence tables', async child => {
-    const { call, db } = fixture(child, 'passcode', passcodes);
-    db.prepare('DROP TABLE review_presence').run();
+    const dir = await mkdtemp(join(tmpdir(), 'fineleaf-presence-'));
+    child.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, 'legacy.db');
+    const legacy = openDatabase(file);
+    legacy.prepare('DROP TABLE review_presence_actors').run();
+    legacy.prepare('CREATE TABLE review_presence (username TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)').run();
+    legacy.prepare('INSERT INTO review_presence VALUES (?,?)').bind('Stale', Date.now() + 60_000).run();
+    legacy.close();
+
+    const handleA = openDatabase(file);
+    const handleB = openDatabase(file);
+    child.after(() => { handleA.close(); handleB.close(); });
+    await touchPresence(handleA, { actorId: 'actor-a', username: 'Alpha' });
+    await touchPresence(handleB, { actorId: 'actor-b', username: 'Beta' });
+    assert.deepEqual(await listPresence(handleA, { actorId: 'actor-obs', username: 'Observer' }), ['Alpha', 'Beta', 'Observer']);
+    assert.equal((await listPresence(handleB)).length, 3);
+
+    handleA.prepare('DROP TABLE review_presence_actors').run();
+    const handleC = openDatabase(file);
+    const handleD = openDatabase(file);
+    child.after(() => { handleC.close(); handleD.close(); });
+    await Promise.all([
+      touchPresence(handleC, { actorId: 'actor-1', username: 'One' }),
+      touchPresence(handleD, { actorId: 'actor-2', username: 'Two' }),
+    ]);
+    assert.deepEqual(await listPresence(handleC, { actorId: 'actor-2', username: 'Two' }), ['One', 'Two']);
+
+    const { call, db, sync } = fixture(child, 'passcode', passcodes);
+    db.prepare('DROP TABLE review_presence_actors').run();
     db.prepare('CREATE TABLE review_presence (username TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)').run();
     db.prepare('INSERT INTO review_presence VALUES (?,?)').bind('Stale', Date.now() + 60_000).run();
+    const emptySnapshot = await expect(await sync('/api/db/export'));
+    await expect(await sync('/api/db/import', { body: emptySnapshot }));
 
     const userA = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_REVIEWER });
     const userB = await loginAs(call, { username: 'Same Name', passcode: passcodes.AUTH_PASSCODE_AUTHOR });

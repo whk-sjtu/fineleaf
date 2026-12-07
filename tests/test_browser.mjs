@@ -559,6 +559,10 @@ async function checkPaperStructure(page) {
     await countIs(page, table + ' > thead', 1);
     assert.ok(await page.locator(table + ' > tbody').count(), `Table ${number} must have a body.`);
   }
+  await countIs(page, '#table-1 table.academic-table > thead > tr', 1);
+  await countIs(page, '#table-2 table.academic-table > thead > tr', 2);
+  const t1ThirdHeader = await page.locator('#table-1 table.academic-table > thead > tr > th').nth(2).innerHTML();
+  assert.match(t1ThirdHeader, /Sequential<br\s*\/?>\s*Operations/);
   assert.ok(await page.locator('#table-2 .partial-rule').count(), 'Table 2 must have a partial rule.');
 
   await page.evaluate(() => document.fonts.ready);

@@ -2,7 +2,7 @@ import { InputError, json, readBody, sha256 } from './core/http.mjs';
 import { demoFlush, isActiveFlush } from './core/flushes.mjs';
 import { mutate } from './core/mutate.mjs';
 import { paperBlocks } from './core/paper.mjs';
-import { canManageWorkspace, formatShareFragment, identity, isRole } from './core/roles.mjs';
+import { canManageWorkspace, formatShareFragment, identity } from './core/roles.mjs';
 import { checkOverlap } from './core/sync.mjs';
 
 const storageKey = 'fineleaf_demo_state_v2';
@@ -17,8 +17,19 @@ const demoCollaborators = Object.freeze([
   { name: 'Alice', role: 'author' },
   { name: 'Bob', role: 'reviewer' },
 ]);
-const demoActorId = role => (role === 'owner' ? 'demo' : 'demo-' + role);
-const demoUser = (username, role = defaultRole) => ({ username, role, actorId: demoActorId(role) });
+const sessions = new Map();
+
+function createSession(username, role, actorId) {
+  const token = 'demo-' + crypto.randomUUID();
+  const user = { username, role, actorId };
+  sessions.set(token, user);
+  return { token, user };
+}
+
+function authenticate(request) {
+  const match = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+  return match ? sessions.get(match[1].trim()) || null : null;
+}
 
 function demoFlushView(flush, details) {
   if (!flush) return null;
@@ -37,7 +48,7 @@ async function loadSeed() {
   const text = await (await asset('./demo_threads.json', {cache: 'reload'})).text();
   const seedHash = await sha256(text);
   const { version, comments, history = [] } = JSON.parse(text);
-  return { version, comments, history, flushes: [], username: defaultUser, role: defaultRole, seedHash };
+  return { version, comments, history, flushes: [], seedHash };
 }
 
 let seed;
@@ -56,8 +67,15 @@ async function readState() {
     try {
       const state = JSON.parse(stored);
       if (state?.seedHash === currentSeed.seedHash && Number.isSafeInteger(state.version) && Array.isArray(state.comments) &&
-          Array.isArray(state.history) && Array.isArray(state.flushes) && typeof state.username === 'string' &&
-          isRole(state.role)) return state;
+          Array.isArray(state.history) && Array.isArray(state.flushes)) {
+        return {
+          version: state.version,
+          comments: state.comments,
+          history: state.history,
+          flushes: state.flushes,
+          seedHash: state.seedHash,
+        };
+      }
     } catch {}
   }
   const fresh = structuredClone(currentSeed);
@@ -66,7 +84,13 @@ async function readState() {
 }
 
 function saveState(state) {
-  localStorage.setItem(storageKey, JSON.stringify(state));
+  localStorage.setItem(storageKey, JSON.stringify({
+    version: state.version,
+    comments: state.comments,
+    history: state.history,
+    flushes: state.flushes,
+    seedHash: state.seedHash,
+  }));
 }
 
 function serialize(work) {
@@ -75,6 +99,7 @@ function serialize(work) {
 
 export async function resetDemo() {
   return serialize(async () => {
+    sessions.clear();
     seed = loadSeed();
     const initial = structuredClone(await seed);
     localStorage.removeItem(storageKey);
@@ -104,17 +129,13 @@ async function handle(request, pathname) {
   }
   if (pathname === '/api/auth/guest' && method === 'POST') {
     const body = request.body ? await readBody(request, 8192) : {};
-    return serialize(async () => {
-      const state = await readState();
-      const username = typeof body.username === 'string' ? body.username.trim().slice(0, 40) : '';
-      if (/[\p{Cc}]/u.test(username)) throw new InputError('ERR_USERNAME', 'Invalid display name');
-      state.username = username || state.username || defaultUser;
-      state.role = isRole(state.role) ? state.role : defaultRole;
-      saveState(state);
-      return json({
-        ok: true, token: 'demo', tokenType: 'Bearer',
-        ...identity(demoUser(state.username, state.role)), authMode: 'passcode',
-      });
+    const username = typeof body.username === 'string' ? body.username.trim().slice(0, 40) : '';
+    if (/[\p{Cc}]/u.test(username)) throw new InputError('ERR_USERNAME', 'Invalid display name');
+    await serialize(() => readState());
+    const { token, user } = createSession(username || defaultUser, defaultRole, 'demo');
+    return json({
+      ok: true, token, tokenType: 'Bearer',
+      ...identity(user), authMode: 'passcode',
     });
   }
   if (pathname === '/api/auth/login' && method === 'POST') {
@@ -124,20 +145,18 @@ async function handle(request, pathname) {
     const passcode = typeof body.passcode === 'string' ? body.passcode : '';
     if (!Object.hasOwn(demoPasscodes, passcode)) throw new InputError('ERR_PASSCODE', 'The passcode is incorrect', 401);
     const role = demoPasscodes[passcode];
-    return serialize(async () => {
-      const state = await readState();
-      state.username = username;
-      state.role = role;
-      saveState(state);
-      return json({
-        ok: true, token: 'demo', tokenType: 'Bearer',
-        ...identity(demoUser(username, role)), authMode: 'passcode',
-      });
+    await serialize(() => readState());
+    const { token, user } = createSession(username, role, 'demo-' + crypto.randomUUID());
+    return json({
+      ok: true, token, tokenType: 'Bearer',
+      ...identity(user), authMode: 'passcode',
     });
   }
   if (pathname === '/api/auth/register' && method === 'POST') {
     throw new InputError('ERR_AUTH_MODE', 'Account registration is unavailable', 404);
   }
+  const user = authenticate(request);
+  if (!user) throw new InputError('ERR_UNAUTHORIZED', 'Sign in to continue', 401);
   if (pathname === '/api/paper' && method === 'GET') {
     return new Response(source, {headers: {'Content-Type': 'application/json', 'X-Paper-Hash': hash}});
   }
@@ -152,7 +171,6 @@ async function handle(request, pathname) {
   const read = method === 'GET';
   const work = async () => {
     const state = await readState();
-    const user = demoUser(state.username, state.role);
     const isOwner = canManageWorkspace(user.role);
     if (/^\/api\/(admin|sync)\//.test(pathname) && !isOwner) {
       throw new InputError('ERR_FORBIDDEN', 'Workspace owner access is required', 403);

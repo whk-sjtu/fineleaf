@@ -663,6 +663,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
     usersRowPanel = null;
     usersAddForm.reset();
     $('users-new-role').value = 'reviewer';
+    $('users-add-submit').disabled = false;
     for (const input of usersDialog.querySelectorAll('input[type="password"]')) input.value = '';
     usersList.replaceChildren();
     showUsersError();
@@ -699,12 +700,12 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      if (auth !== session || generation !== usersGeneration) return;
+      if (auth !== session) return;
       if (payload.password !== undefined && user.id === session.currentActorId) {
         signOut('passwordUpdatedSignIn');
         return;
       }
-      if (!usersDialog.open) return;
+      if (generation !== usersGeneration || !usersDialog.open) return;
       if (result.user) {
         usersData = usersData.map(item => (item.id === result.user.id ? result.user : item));
       }
@@ -731,7 +732,7 @@ import { applyTranslations, bindTranslation, currentLanguage, errorMessage, init
         method: 'PATCH',
         body: JSON.stringify({ transferOwner: true }),
       });
-      if (auth !== session || generation !== usersGeneration) return;
+      if (auth !== session) return;
       signOut('ownerTransferredSignIn');
     } catch (error) {
       if (auth === session && generation === usersGeneration && usersDialog.open) {

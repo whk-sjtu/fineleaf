@@ -353,7 +353,7 @@ async function checkStaleDemoState(page, url) {
   async function assertSeedRestored() {
     await countIs(page, '.comment-card', seed.comments.length);
     assert.deepEqual(await readDemoState(page), {
-      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], username:'You', role:'owner', seedHash,
+      version:seed.version, comments:seed.comments, history:seed.history || [], flushes:[], seedHash,
     });
     assert.equal(await page.locator('.comment-card[data-comment-id="stale-old"]').count(), 0);
   }
@@ -1540,6 +1540,43 @@ try {
       assert.equal(await managedRow.count(), 0);
       await page.locator('#users-close').click();
 
+      // Closing #users-dialog while POST /api/admin/users is pending resets #users-add-submit on reopen
+      await openUserMenu(page);
+      await page.locator('#btn-manage-users').click();
+      await visible(page, '#users-dialog');
+      const addUsersRoute = '**/api/admin/users';
+      const addPostReady = Promise.withResolvers();
+      const addPostRelease = Promise.withResolvers();
+      let addPostIntercepted = false;
+      await page.route(addUsersRoute, async route => {
+        if (route.request().method() !== 'POST' || addPostIntercepted) return route.fallback();
+        addPostIntercepted = true;
+        const response = await route.fetch();
+        addPostReady.resolve(response.status());
+        await addPostRelease.promise;
+        await route.fulfill({response});
+      });
+      await page.locator('#users-new-username').fill('Pending Reviewer');
+      await page.locator('#users-new-email').fill('pendingadd@example.test');
+      await page.locator('#users-new-password').fill(randomUUID());
+      await page.locator('#users-new-role').selectOption('reviewer');
+      const addDelivered = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/admin/users');
+      await page.locator('#users-add-submit').click();
+      try {
+        assert.equal(await addPostReady.promise, 200);
+        await page.locator('#users-close').click();
+        await openUserMenu(page);
+        await page.locator('#btn-manage-users').click();
+        await visible(page, '#users-dialog');
+        assert.equal(await page.locator('#users-add-submit').isDisabled(), false);
+      } finally {
+        addPostRelease.resolve();
+      }
+      await (await addDelivered).finished();
+      await page.unroute(addUsersRoute);
+      await page.locator('#users-close').click();
+
       // In-flight GET /api/admin/users aborted cleanly on sign-out without leaking account DOM
       const usersRoute = '**/api/admin/users';
       const usersReady = Promise.withResolvers();
@@ -1567,7 +1604,7 @@ try {
       const leakedHtml = await page.content();
       assert.ok(!leakedHtml.includes('target@example.test') && !leakedHtml.includes('owner@example.test'));
 
-      // Owner self password reset signs out cleanly with toast and allows re-login with new password
+      // Owner self password reset signs out cleanly with toast even if #users-dialog closes mid-flight
       await page.locator('#auth-identifier').fill('owner@example.test');
       await page.locator('#auth-password').fill(password);
       await page.locator('#auth-submit').click();
@@ -1577,7 +1614,27 @@ try {
       await ownerRow.waitFor();
       await ownerRow.getByRole('button', {name:'Reset password'}).click();
       await ownerRow.locator('.user-password-form input[type="password"]').fill(ownerNewPass);
+      const selfResetRoute = '**/api/admin/users/*';
+      const selfResetReady = Promise.withResolvers();
+      const selfResetRelease = Promise.withResolvers();
+      await page.route(selfResetRoute, async route => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        const response = await route.fetch();
+        selfResetReady.resolve(response.status());
+        await selfResetRelease.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      const selfResetDelivered = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname.startsWith('/api/admin/users/'));
       await ownerRow.locator('.user-password-form button[type="submit"]').click();
+      try {
+        assert.equal(await selfResetReady.promise, 200);
+        await page.locator('#users-close').click();
+        await countIs(page, '#users-dialog[open]', 0);
+      } finally {
+        selfResetRelease.resolve();
+      }
+      await (await selfResetDelivered).finished();
       await visible(page, '#auth-gate');
       await textIs(page, '#toast', 'Password updated. Sign in with your new password.');
       await countIs(page, '#users-dialog[open], #users-list > *', 0);
@@ -1587,7 +1644,7 @@ try {
       await page.locator('#auth-submit').click();
       await visible(page, '#app');
 
-      // Inline two-step Make owner transfer: Cancel leaves session intact, Confirm signs out former owner cleanly
+      // Inline two-step Make owner transfer: Cancel leaves session intact, Confirm signs out former owner cleanly even if dialog closes mid-flight
       await openUserMenu(page);
       await page.locator('#btn-manage-users').click();
       await targetRow.waitFor();
@@ -1595,7 +1652,26 @@ try {
       await targetRow.getByRole('button', {name:'Cancel'}).click();
       assert.equal(await page.locator('#users-dialog').isVisible(), true);
       await targetRow.getByRole('button', {name:'Make owner'}).click();
+      const transferReady = Promise.withResolvers();
+      const transferRelease = Promise.withResolvers();
+      await page.route(selfResetRoute, async route => {
+        if (route.request().method() !== 'PATCH') return route.fallback();
+        const response = await route.fetch();
+        transferReady.resolve(response.status());
+        await transferRelease.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      const transferDelivered = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+        new URL(response.url()).pathname.startsWith('/api/admin/users/'));
       await targetRow.getByRole('button', {name:'Confirm transfer'}).click();
+      try {
+        assert.equal(await transferReady.promise, 200);
+        await page.locator('#users-close').click();
+        await countIs(page, '#users-dialog[open]', 0);
+      } finally {
+        transferRelease.resolve();
+      }
+      await (await transferDelivered).finished();
       await visible(page, '#auth-gate');
       await textIs(page, '#toast', 'Ownership transferred. Sign in again to continue.');
       await countIs(page, '#users-dialog[open], #users-list > *', 0);
@@ -1903,26 +1979,139 @@ try {
       await textIs(page, '#user-mode-badge', 'Passcode');
       await closeUserMenu(page);
       const resetState = await readDemoState(page);
-      assert.equal(resetState.username, 'You');
-      assert.equal(resetState.role, 'owner');
+      assert.equal('username' in resetState, false);
+      assert.equal('role' in resetState, false);
       assert.equal(resetState.comments.find(c => c.id === 'd-attn-1').acceptedBy, 'You');
     }, {viewport:{width:1440, height:900}});
 
+    // Multi-tab demo session isolation + unique actorId allocation per passcode login
     await checkedPage(async page => {
-      await page.goto(start + 'demo/#code=demo-reviewer');
-      await visible(page, '#auth-gate');
-      await visible(page, '#auth-share-notice');
-      assert.equal(page.url(), start + 'demo/');
-      assert.equal(await page.locator('#auth-passcode').inputValue(), 'demo-reviewer');
-      await page.locator('#auth-username').fill('Invited Reviewer');
-      await page.locator('#auth-submit').click();
+      await page.goto(start + 'demo/');
       await visible(page, '#app');
-      await openUserMenu(page);
-      await textIs(page, '#user-role-badge', 'Reviewer');
-      await textIs(page, '#user-mode-badge', 'Passcode');
-      await closeUserMenu(page);
+      await textIs(page, '#user-name-label', 'You');
+      await visible(page, '#btn-flush');
+
+      const tabErrors = [];
+      const attachGuards = extraPage => {
+        extraPage.on('pageerror', err => tabErrors.push('pageerror ' + err.message));
+        extraPage.on('console', msg => {
+          if (msg.type() === 'error') tabErrors.push('console ' + msg.text());
+        });
+        extraPage.on('requestfailed', req => tabErrors.push('failed ' + req.url() + ' ' + req.failure()?.errorText));
+        extraPage.on('response', res => {
+          if (res.status() >= 400) tabErrors.push(res.status() + ' ' + res.url());
+        });
+      };
+
+      const tab2 = await page.context().newPage();
+      const tab3 = await page.context().newPage();
+      tab2.setDefaultTimeout(9000);
+      tab3.setDefaultTimeout(9000);
+      attachGuards(tab2);
+      attachGuards(tab3);
+      try {
+        await tab2.goto(start + 'demo/#code=demo-reviewer');
+        await visible(tab2, '#auth-gate');
+        await visible(tab2, '#auth-share-notice');
+        assert.equal(tab2.url(), start + 'demo/');
+        assert.equal(await tab2.locator('#auth-passcode').inputValue(), 'demo-reviewer');
+        await tab2.locator('#auth-username').fill('Reviewer One');
+        await tab2.locator('#auth-submit').click();
+        await visible(tab2, '#app');
+        await openUserMenu(tab2);
+        await textIs(tab2, '#user-role-badge', 'Reviewer');
+        await textIs(tab2, '#user-mode-badge', 'Passcode');
+        assert.equal(await tab2.locator('#btn-share-links').isVisible(), false);
+        assert.equal(await tab2.locator('#btn-flush').isVisible(), false);
+        await closeUserMenu(tab2);
+
+        const r1Card = await postNote(tab2, plainBlock, plainPhrase, 'Reviewer one note');
+        await visible(tab2, '.comment-card[data-comment-id]');
+        assert.equal(await r1Card.locator('[data-act-edit]').count(), 1);
+        assert.equal(await r1Card.locator('[data-act-delete]').count(), 1);
+
+        const sharedDemoState = await readDemoState(tab2);
+        assert.equal('username' in sharedDemoState, false);
+        assert.equal('role' in sharedDemoState, false);
+
+        // Fresh tab without #code= still enters cleanly as You (Owner)
+        await tab3.goto(start + 'demo/');
+        await visible(tab3, '#app');
+        await textIs(tab3, '#user-name-label', 'You');
+        await visible(tab3, '#btn-flush');
+        await tab3.locator('.comment-card').filter({has:tab3.getByText('Reviewer one note', {exact:true})}).waitFor();
+
+        // Tab 1 stays You (Owner) across polling cycles even after Tab 2 logged in as Reviewer
+        await page.bringToFront();
+        await page.locator('.comment-card').filter({has:page.getByText('Reviewer one note', {exact:true})}).waitFor({timeout: 12000});
+        await textIs(page, '#user-name-label', 'You');
+        await visible(page, '#btn-flush');
+        await openUserMenu(page);
+        await textIs(page, '#user-role-badge', 'Owner');
+        assert.equal(await page.locator('#btn-share-links').isVisible(), true);
+        await closeUserMenu(page);
+
+        // Second passcode login gets a distinct actorId and cannot edit/delete Reviewer One's comment
+        await tab2.bringToFront();
+        await openUserMenu(tab2);
+        await tab2.locator('#btn-logout').click();
+        await visible(tab2, '#auth-gate');
+        await tab2.locator('#auth-username').fill('Reviewer Two');
+        await tab2.locator('#auth-passcode').fill('demo-reviewer');
+        await tab2.locator('#auth-submit').click();
+        await visible(tab2, '#app');
+
+        const r1OnTab2 = tab2.locator('.comment-card').filter({has:tab2.getByText('Reviewer one note', {exact:true})});
+        await r1OnTab2.locator('.cc-title').click();
+        assert.equal(await r1OnTab2.locator('[data-act-edit], [data-act-delete]').count(), 0);
+
+        const r2Card = await postNote(tab2, '#paper-body [data-block-id="p-sec-1-2"]', 'Recurrent models', 'Reviewer two note');
+        assert.equal(await r2Card.locator('[data-act-edit]').count(), 1);
+        assert.equal(await r2Card.locator('[data-act-delete]').count(), 1);
+
+        const demoCheck = await tab2.evaluate(async key => {
+          const state = JSON.parse(localStorage.getItem(key));
+          const c1 = state.comments.find(c => c.title === 'Reviewer one note');
+          const c2 = state.comments.find(c => c.title === 'Reviewer two note');
+          const { demoFetch } = await import('./demo-adapter.mjs');
+          const unauth = await demoFetch('./api/state');
+          const login3 = await (await demoFetch('./api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'Reviewer Three', passcode: 'demo-reviewer' }),
+          })).json();
+          const crossPatch = await demoFetch(`./api/comments/${encodeURIComponent(c1.id)}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${login3.token}`,
+            },
+            body: JSON.stringify({ title: 'Cross-reviewer overwrite attempt' }),
+          });
+          return {
+            id1: c1?.author?.id || null,
+            id2: c2?.author?.id || null,
+            id3: login3.currentActorId,
+            unauthStatus: unauth.status,
+            unauthCode: (await unauth.json()).code,
+            crossStatus: crossPatch.status,
+            crossCode: (await crossPatch.json()).code,
+          };
+        }, demoStorageKey);
+        assert.ok(demoCheck.id1 && demoCheck.id2 && demoCheck.id3 &&
+          new Set([demoCheck.id1, demoCheck.id2, demoCheck.id3, 'demo']).size === 4,
+          `Expected distinct actorIds for separate demo logins: ${JSON.stringify(demoCheck)}`);
+        assert.equal(demoCheck.unauthStatus, 401);
+        assert.equal(demoCheck.unauthCode, 'ERR_UNAUTHORIZED');
+        assert.equal(demoCheck.crossStatus, 403);
+        assert.equal(demoCheck.crossCode, 'ERR_FORBIDDEN');
+      } finally {
+        await tab3.close().catch(() => {});
+        await tab2.close().catch(() => {});
+      }
+      assert.deepEqual(tabErrors, []);
     }, {viewport:{width:1440, height:900}});
-    console.log('PASS demo passcode mode: Owner auto-entry, share links, Reviewer RBAC, reset to You/Owner, and #code= prefill');
+    console.log('PASS demo passcode mode: per-tab session isolation, distinct actorIds, share links, Reviewer RBAC, reset to You/Owner, and #code= prefill');
 
     if (verifyDir) await capturePaperChecks(start + 'demo/', verifyDir);
 

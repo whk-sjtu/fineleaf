@@ -925,7 +925,45 @@ async function checkMobilePdfStability(url) {
     await visible(page, '#margin-pane');
     assert.equal(await page.locator('#pdf-pane').isVisible(), true);
     assert.equal(await page.locator('#toc-sidebar').isVisible(), true);
-    console.log(`PASS mobile PDF stability 390×844 DPR 3: single-pane ?panes=pdf,text, TOC preserves shared panes, height resizes, hysteresis, 300%->400% cap reuse (${canvasCaps[0].width}×${canvasCaps[0].height})`);
+
+    // Mismatched map vs PDF.js page aspect ratio (e.g. 612x800 map entry for 612x792 PDF page) must settle without re-render loop.
+    await page.setViewportSize({width: 390, height: 844});
+    await page.route('**/pdf_map.json', async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.pages = body.pages.map((dims, idx) => (idx === 0 ? [612, 800] : dims));
+      await route.fulfill({response, contentType: 'application/json', body: JSON.stringify(body)});
+    });
+    await page.goto(`${url}?panes=pdf`);
+    await visible(page, '.pdf-page[data-page="1"] canvas');
+    await page.locator('#pdf-zoom').fill('300');
+    await page.locator('#pdf-zoom').press('Enter');
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector('.pdf-page[data-page="1"] canvas');
+      return canvas && canvas.clientWidth > 1050 && canvas.width > 1800;
+    });
+    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      window.__mismatchReplacements = 0;
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      window.__mismatchObserver = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeName === 'CANVAS') window.__mismatchReplacements++;
+          }
+        }
+      });
+      window.__mismatchObserver.observe(p1, {childList: true});
+    });
+    await page.waitForTimeout(600);
+    const mismatchReplacements = await page.evaluate(() => {
+      window.__mismatchObserver?.disconnect();
+      return window.__mismatchReplacements;
+    });
+    await page.unroute('**/pdf_map.json');
+    assert.equal(mismatchReplacements, 0,
+      `Mismatched map vs PDF.js aspect ratio triggered ${mismatchReplacements} extra canvas replacements`);
+    console.log(`PASS mobile PDF stability 390×844 DPR 3: single-pane ?panes=pdf,text, TOC preserves shared panes, height resizes, hysteresis, 300%->400% cap reuse (${canvasCaps[0].width}×${canvasCaps[0].height}), mismatched aspect ratio settles`);
   }, {viewport: {width: 390, height: 844}, hasTouch: true, deviceScaleFactor: 3, reducedMotion: 'no-preference'});
 }
 

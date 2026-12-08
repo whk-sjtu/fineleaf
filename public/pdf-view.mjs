@@ -61,7 +61,9 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
       const pdfPage=await current.getPage(page.number);
       if (!page.keep || doc!==current) return;
       const base=pdfPage.getViewport({scale:1});
-      const final=cappedDimensions(width, pixelRatio, base.height / base.width) || target;
+      page.aspect=base.height/base.width;
+      const final=cappedDimensions(width, pixelRatio, page.aspect) || target;
+      if (currentCanvas && (page.size === final.width || Math.abs(page.size - final.width) <= 2)) return;
       const viewport=pdfPage.getViewport({scale:Math.min(final.width/base.width, final.height/base.height)});
       const canvas=document.createElement('canvas');
       canvas.width=final.width;canvas.height=final.height;

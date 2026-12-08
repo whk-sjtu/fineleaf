@@ -117,8 +117,10 @@ export function reviewLayout(onChange, desktop = {toc:true,pdf:false,text:true,n
   }
   function set(k,value) {
     const narrow=mobile();
-    const p = {...effectivePanes(preferences(), narrow)};
-    if (p[k] === value) return;
+    const current = preferences();
+    const effective = effectivePanes(current, narrow);
+    if (effective[k] === value) return;
+    const p = k === 'toc' ? {...current} : {...effective};
     if (k==='pdf' || k==='text') {
       const other=k==='pdf'?'text':'pdf';
       if (!value && !p[other]) {

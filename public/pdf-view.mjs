@@ -30,46 +30,52 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
   }
   const schedule=()=>{if (visible && !frame) frame=requestAnimationFrame(update);};
 
+  function cappedDimensions(width, pixelRatio, aspect) {
+    let targetWidth = Math.round(width * pixelRatio);
+    if (!targetWidth) return null;
+    let targetHeight = Math.ceil(targetWidth * aspect);
+    if (targetWidth * targetHeight > MAX_CANVAS_PIXELS || Math.max(targetWidth, targetHeight) > MAX_CANVAS_DIM) {
+      const cap = Math.min(
+        1,
+        MAX_CANVAS_DIM / Math.max(targetWidth, targetHeight),
+        Math.sqrt(MAX_CANVAS_PIXELS / (targetWidth * targetHeight))
+      );
+      targetWidth = Math.max(1, Math.floor(targetWidth * cap));
+      targetHeight = Math.max(1, Math.floor(targetHeight * cap));
+      if (targetWidth * targetHeight > MAX_CANVAS_PIXELS) {
+        targetHeight = Math.max(1, Math.floor(MAX_CANVAS_PIXELS / targetWidth));
+      }
+    }
+    return {width: targetWidth, height: targetHeight};
+  }
+
   async function render(page) {
     const width=page.el.clientWidth, pixelRatio=devicePixelRatio || 1;
-    const size=Math.round(width*pixelRatio);
-    if (!size || page.pending || !doc) return;
+    const target=cappedDimensions(width, pixelRatio, page.aspect);
+    if (!target || page.pending || !doc) return;
     const currentCanvas = page.el.querySelector('canvas');
-    if (page.size === size || (currentCanvas && Math.abs(page.size - size) <= 2)) return;
+    if (page.size === target.width || (currentCanvas && Math.abs(page.size - target.width) <= 2)) return;
     const current=doc;
     rendering++;page.pending=true;
     try {
       const pdfPage=await current.getPage(page.number);
       if (!page.keep || doc!==current) return;
       const base=pdfPage.getViewport({scale:1});
-      let targetWidth=size;
-      let targetHeight=Math.ceil(size*base.height/base.width);
-      if (targetWidth*targetHeight>MAX_CANVAS_PIXELS || Math.max(targetWidth,targetHeight)>MAX_CANVAS_DIM) {
-        const cap=Math.min(
-          1,
-          MAX_CANVAS_DIM/Math.max(targetWidth,targetHeight),
-          Math.sqrt(MAX_CANVAS_PIXELS/(targetWidth*targetHeight))
-        );
-        targetWidth=Math.max(1,Math.floor(targetWidth*cap));
-        targetHeight=Math.max(1,Math.floor(targetHeight*cap));
-        if (targetWidth*targetHeight>MAX_CANVAS_PIXELS) {
-          targetHeight=Math.max(1,Math.floor(MAX_CANVAS_PIXELS/targetWidth));
-        }
-      }
-      const viewport=pdfPage.getViewport({scale:Math.min(targetWidth/base.width,targetHeight/base.height)});
+      const final=cappedDimensions(width, pixelRatio, base.height / base.width) || target;
+      const viewport=pdfPage.getViewport({scale:Math.min(final.width/base.width, final.height/base.height)});
       const canvas=document.createElement('canvas');
-      canvas.width=targetWidth;canvas.height=targetHeight;
+      canvas.width=final.width;canvas.height=final.height;
       page.task=pdfPage.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport});
       await page.task.promise;
       if(page.keep && doc===current) {
         const existing=page.el.querySelector('canvas');
         if (existing) existing.replaceWith(canvas);
         else page.el.prepend(canvas);
-        page.size=size;
+        page.size=final.width;
       }
     } catch(e) {
       if(e.name!=='RenderingCancelledException' && doc===current) {
-        page.size=size;setStatus('pdfPageFailed');
+        page.size=target.width;setStatus('pdfPageFailed');
       }
     } finally {page.task=null;page.pending=false;rendering--;schedule();}
   }
@@ -495,7 +501,7 @@ export function pdfViewer({fetchPdfMap, fetchPdfBytes, isReady, getPaperHash, de
         el.className='pdf-page';el.dataset.page=index+1;el.style.aspectRatio=w+'/'+h;
         el.setAttribute('role','img');bindTranslation(el, 'aria-label', 'pdfPage', {number:index+1});
         overlay.className='pdf-overlay';el.append(overlay);stack.append(el);
-        return {el,overlay,number:index+1,size:0};
+        return {el,overlay,number:index+1,aspect:h/w,size:0};
       });
       selectedPage = undefined;
       pageTotal.textContent = pages.length;

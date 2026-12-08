@@ -865,18 +865,41 @@ async function checkMobilePdfStability(url) {
     await visible(page, `.pdf-page[data-page="${farVisiblePage}"] canvas`);
     await countIs(page, '.pdf-page[data-page="1"] canvas', 0);
 
-    // 400% zoom at DPR 3 caps canvas pixel count to <= 5,242,880 and max dimension <= 4096.
+    // 300% -> 400% zoom at DPR 3 caps canvas pixel count to <= 5,242,880 and reuses the capped canvas without re-rendering.
     await page.evaluate(() => {
       const pane = document.querySelector('#pdf-pane');
       pane.scrollTo({top: 0, left: pane.scrollLeft, behavior: 'instant'});
     });
     await visible(page, '.pdf-page[data-page="1"] canvas');
-    await page.locator('#pdf-zoom').fill('400');
+    await page.locator('#pdf-zoom').fill('300');
     await page.locator('#pdf-zoom').press('Enter');
     await page.waitForFunction(() => {
       const canvas = document.querySelector('.pdf-page[data-page="1"] canvas');
-      return canvas && canvas.clientWidth > 1400 && canvas.width > 1800;
+      return canvas && canvas.clientWidth > 1050 && canvas.width > 1800;
     });
+    await page.evaluate(() => {
+      window.__capReplacements = 0;
+      const p1 = document.querySelector('.pdf-page[data-page="1"]');
+      window.__capObserver = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeName === 'CANVAS') window.__capReplacements++;
+          }
+        }
+      });
+      window.__capObserver.observe(p1, {childList: true});
+    });
+    for (let step = 0; step < 10; step++) {
+      await page.locator('#pdf-zoom-in').click();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    assert.equal(await page.locator('#pdf-zoom').inputValue(), '400%');
+    await page.waitForTimeout(200);
+    const capReplacements = await page.evaluate(() => {
+      window.__capObserver?.disconnect();
+      return window.__capReplacements;
+    });
+    assert.equal(capReplacements, 0, `Zooming 300%->400% above cap should reuse canvas, got ${capReplacements} replacements`);
     const canvasCaps = await page.evaluate(() => [...document.querySelectorAll('#pdf-pages canvas')].map(canvas => ({
       width: canvas.width,
       height: canvas.height,
@@ -888,7 +911,21 @@ async function checkMobilePdfStability(url) {
       assert.ok(width <= 4096 && height <= 4096, `Canvas exceeds 4096px dim: ${width}x${height}`);
       assert.ok(pixels <= 5_242_880, `Canvas exceeds 5MP cap: ${pixels}`);
     }
-    console.log(`PASS mobile PDF stability 390×844 DPR 3: single-pane ?panes=pdf,text, height resizes, hysteresis, 400% pixel cap (${canvasCaps[0].width}×${canvasCaps[0].height})`);
+
+    // Opening the TOC drawer on narrow screen preserves shared ?panes=pdf,text,comments when widening.
+    await page.goto(`${url}?panes=pdf,text,comments`);
+    await visible(page, '#pdf-pane');
+    assert.equal(await page.locator('#paper-stage').isVisible(), false);
+    assert.equal(await page.locator('#margin-pane').isVisible(), false);
+    await page.locator('#btn-toggle-toc').click();
+    await visible(page, '#toc-sidebar');
+    assert.equal(new URL(page.url()).searchParams.get('panes'), 'toc,pdf,text,comments');
+    await page.setViewportSize({width: 1200, height: 844});
+    await visible(page, '#paper-stage');
+    await visible(page, '#margin-pane');
+    assert.equal(await page.locator('#pdf-pane').isVisible(), true);
+    assert.equal(await page.locator('#toc-sidebar').isVisible(), true);
+    console.log(`PASS mobile PDF stability 390×844 DPR 3: single-pane ?panes=pdf,text, TOC preserves shared panes, height resizes, hysteresis, 300%->400% cap reuse (${canvasCaps[0].width}×${canvasCaps[0].height})`);
   }, {viewport: {width: 390, height: 844}, hasTouch: true, deviceScaleFactor: 3, reducedMotion: 'no-preference'});
 }
 

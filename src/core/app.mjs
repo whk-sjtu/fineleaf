@@ -34,7 +34,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     const { method } = request;
     if (!pathname.startsWith('/api/') && pathname !== '/paper_data.json') {
       if (!['GET', 'HEAD'].includes(method)) fail('ERR_METHOD', 'Method not allowed', 405);
-      if (pathname.startsWith('/figures/')) {
+      if (env.DB && pathname.startsWith('/figures/')) {
         const response = await serveFigure(env.DB, request, decodeURIComponent(pathname.slice(9)));
         if (response) return response;
       }
@@ -151,7 +151,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
           if (creating) Object.assign(state, {version: context.version, epoch: context.epoch});
           else if (context.version !== state.version || context.epoch !== state.epoch) continue;
           const paper = context.document ? JSON.parse(context.document) : emptyPaper;
-          checkOverlap(paperBlocks(paper), item, context.anchors);
+          checkOverlap(paperBlocks(paper, {legacyFigures: true}), item, context.anchors);
         }
       }
       const writes = [...changeRows(db, before, state.comments), ...result.statements];

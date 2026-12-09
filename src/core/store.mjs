@@ -58,7 +58,7 @@ export async function initialize(db, seedPaper, seedComments = []) {
   const now = new Date().toISOString();
   const statements = [];
   if (seedPaper) {
-    paperBlocks(seedPaper);
+    paperBlocks(seedPaper, {legacyFigures: true});
     // Seed figures are served by the static adapter until the first upload.
     const {figureHashes, ...seed} = seedPaper;
     const document = jsonValue(seed);
@@ -223,7 +223,7 @@ export async function importSnapshot(db, snapshot, {stagedFigures = false} = {})
     for (const row of rows) writes.push(db.prepare(sql).bind(...row));
   }
   if (paper != null) {
-    try { paperBlocks(paper.document); } catch { invalid(); }
+    try { paperBlocks(paper.document, {legacyFigures: schemaVersion === 2}); } catch { invalid(); }
     const document = jsonValue(paper.document);
     if (paper.hash !== await sha256(document) || typeof paper.updated_at !== 'string') invalid();
     insert('INSERT INTO review_paper VALUES(1,?,?,?)', [[document, paper.hash, paper.updated_at]]);

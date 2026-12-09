@@ -21,7 +21,7 @@ export default {
   async fetch(request, env) {
     const db = env.DB?.withSession ? env.DB.withSession('first-primary') : env.DB;
     const path = new URL(request.url).pathname;
-    if ((path.startsWith('/api/') || path.startsWith('/figures/') || path === '/paper_data.json') && !ready.has(env.DB)) {
+    if (db && (path.startsWith('/api/') || path.startsWith('/figures/') || path === '/paper_data.json') && !ready.has(env.DB)) {
       await db.batch(figureSchema.map(sql => db.prepare(sql)));
       ready.add(env.DB);
     }

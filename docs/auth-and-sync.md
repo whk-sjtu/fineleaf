@@ -70,7 +70,7 @@ Authenticated collaborators can see current and recent request statuses through 
 
 ## Local and cloud backups
 
-Fineleaf stores the paper, threads, replies, audit log, Flush requests, compiled PDF and block map, and user accounts in SQLite or D1. Restoring a snapshot preserves queued requests. The restore marks a running request as failed because its watcher ran against the source database.
+Fineleaf stores the paper, synchronized figures, threads, replies, audit log, Flush requests, compiled PDF and block map, and user accounts in SQLite or D1. Backups containing synchronized figures use snapshot version 3. Restore them with a figure-aware server and CLI. Existing version 2 backups can also be restored. Restoring a snapshot preserves queued requests. The restore marks a running request as failed because its watcher ran against the source database.
 
 ### Export a Full Portable Snapshot
 ```bash

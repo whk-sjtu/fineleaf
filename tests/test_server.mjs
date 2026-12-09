@@ -1383,3 +1383,15 @@ test('Node upgrades an existing review database and preserves the paper revision
   assert.deepEqual(await current.json(), paper);
   assert.deepEqual((await expect(await sync('/api/sync/figures'))).figures, {});
 });
+
+test('a legacy figure basename can be restored, annotated and replaced on upgrade', async t => {
+  const legacy = {...paper, blocks: [...paper.blocks, {id: 'old', type: 'figure', number: '1',
+    src: 'figures/.old.svg', caption: 'Legacy caption'}]};
+  const {call, sync} = fixture(t, 'none', {}, {seedPaper: legacy});
+  const backup = await expect(await sync('/api/db/export'));
+  await expect(await sync('/api/db/import', {body: backup}));
+  assert.equal((await call('/figures/.old.svg')).status, 404);
+  await expect(await sync('/api/comments', {body: {blockId: 'old', quote: 'Legacy caption', comment: 'Update'}}), 201);
+  await expect(await sync('/api/sync/paper', {body: {paper_data: legacy}}), 400, 'ERR_PAPER');
+  await expect(await sync('/api/sync/paper', {body: {paper_data: paper}}));
+});

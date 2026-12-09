@@ -70,7 +70,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
   const serialized = JSON.stringify(document);
   const hash = await sha256(serialized);
   const samePaper = state.paperHash === hash;
-  const previousBlocks = paperBlocks(previousPaper);
+  const previousBlocks = paperBlocks(previousPaper, {legacyFigures: true});
   const oldText = new Map(previousBlocks.map(b => [b.id,b.text]));
   const nextById = new Map(blocks.map(block => [block.id, block]));
   const entries = [], archived = [], occupied = new Map();
@@ -117,7 +117,7 @@ const editable = ['blockId','endBlockId','section','subsection','category','titl
   'anchorStart','anchorEnd','anchorExact','prefix','suffix'];
 export async function syncComments(db, state, body, paper, user) {
   if (!Array.isArray(body.comments)) invalid('Expected comments array');
-  const blocks = paperBlocks(paper), ts = new Date().toISOString(), entries = [];
+  const blocks = paperBlocks(paper, {legacyFigures: true}), ts = new Date().toISOString(), entries = [];
   const seen = new Set();
   const archived = new Set((await db.prepare('SELECT id FROM review_comments WHERE archived=1').all()).results.map(r=>r.id));
   for (const input of body.comments) {

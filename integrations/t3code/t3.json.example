@@ -1,0 +1,12 @@
+{
+  "scripts": [
+    {
+      "name": "Fineleaf",
+      "command": "npm start",
+      "icon": "play",
+      "runOnWorktreeCreate": false,
+      "previewUrl": "http://127.0.0.1:3456",
+      "autoOpenPreview": true
+    }
+  ]
+}

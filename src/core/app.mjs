@@ -84,8 +84,13 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return json(await adminUsers(db, method, id, body, user));
     }
     if (method === 'GET' && pathname === '/api/sync/figures') {
-      const row = await db.prepare("SELECT hash,document->'$.figureHashes' AS manifest FROM review_paper WHERE id=1").first();
-      return json({paperHash: row?.hash ?? null, figures: JSON.parse(row?.manifest ?? '{}')});
+      const [paper, staged] = await db.batch([
+        db.prepare("SELECT hash,document->'$.figureHashes' AS manifest FROM review_paper WHERE id=1"),
+        db.prepare('SELECT hash FROM review_figure_blobs WHERE staged_at >= unixepoch()-86400'),
+      ]);
+      const row = paper.results[0];
+      return json({paperHash: row?.hash ?? null, figures: JSON.parse(row?.manifest ?? '{}'),
+        staged: staged.results.map(blob => blob.hash)});
     }
     if (method === 'POST' && pathname === '/api/sync/figures') {
       await stageFigure(db, await readBody(request, figureBodyLimit));

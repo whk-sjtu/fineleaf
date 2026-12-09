@@ -398,6 +398,10 @@ A complete first paragraph exercises publication through the combined command li
         client.request.side_effect = [{"figures": manifest, "paperHash": "previous"}, {}]
         fineleaf.publish_paper(client, doc, figures, [])
         self.assertEqual([c.args[0] for c in client.request.call_args_list], ["/api/sync/figures", "/api/sync/paper"])
+        client.reset_mock()
+        client.request.side_effect = [{"figures": {}, "staged": list(manifest.values()), "paperHash": None}, {}]
+        fineleaf.publish_paper(client, doc, figures, [])
+        self.assertEqual(client.request.call_count, 2)
         doc["blocks"][0]["src"] = "figures/../escape.png"
         with self.assertRaisesRegex(ValueError, "Invalid figure filename"):
             fineleaf.publish_paper(client, doc, figures, [])

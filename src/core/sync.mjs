@@ -1,4 +1,4 @@
-import { checkedManifest, publishFigures, requireBlobs } from './figures.mjs';
+import { checkedManifest, publishFigures } from './figures.mjs';
 import { figureNames } from './figure-names.mjs';
 import { describe, locate } from './anchors.mjs';
 import { paperBlocks, validId } from './paper.mjs';
@@ -58,7 +58,6 @@ export async function syncPaper(db, state, body, previousPaper, user) {
   if (Object.keys(manifest).length) document.figureHashes = manifest;
   else delete document.figureHashes;
   const figuresChanged = JSON.stringify(previous) !== JSON.stringify(manifest);
-  if (figuresChanged) await requireBlobs(db, manifest);
   const ids = body.appliedCommentIds ?? [];
   if (!Array.isArray(ids) || !ids.every(validId)) invalid('Invalid appliedCommentIds');
   const applied = new Set(ids);

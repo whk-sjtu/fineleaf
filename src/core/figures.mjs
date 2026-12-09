@@ -44,21 +44,26 @@ export function checkedManifest(document, manifest) {
   return Object.fromEntries(Object.entries(manifest).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 }
 
-// The foreign key verifies every blob exists inside the transaction that publishes the paper.
+// Check availability in the publishing transaction. An expired blob produces a NULL
+// hash and the constraint rolls back the paper, names and revision together.
 export function publishFigures(db, manifest) {
   const json = JSON.stringify(manifest);
   return [
     db.prepare('DELETE FROM review_figures'),
-    db.prepare('INSERT INTO review_figures SELECT key,value FROM json_each(?)').bind(json),
+    db.prepare(`INSERT INTO review_figures SELECT m.key,b.hash FROM json_each(?) m
+      LEFT JOIN review_figure_blobs b ON b.hash=m.value`).bind(json),
     db.prepare('UPDATE review_figure_blobs SET staged_at=0 WHERE staged_at<>0 AND hash IN (SELECT hash FROM review_figures)'),
     collectUnused(db),
   ];
 }
 
-export async function requireBlobs(db, manifest) {
-  const row = await db.prepare(`SELECT 1 FROM json_each(?) m WHERE NOT EXISTS
-    (SELECT 1 FROM review_figure_blobs b WHERE b.hash=m.value) LIMIT 1`).bind(JSON.stringify(manifest)).first();
-  if (row) missing();
+export async function publicationBatch(db, statements) {
+  try {
+    return await db.batch(statements);
+  } catch (error) {
+    if ([error, error.cause].some(e => String(e).includes('NOT NULL constraint failed: review_figures.hash'))) missing();
+    throw error;
+  }
 }
 
 export async function serveFigure(db, request, name) {
@@ -93,9 +98,7 @@ export function unpackFigureData(rows) {
 export async function restoreFigures(db, document, figures, staged) {
   const manifest = checkedManifest(document, document?.figureHashes ?? {});
   const writes = [];
-  if (staged) {
-    await requireBlobs(db, manifest);
-  } else {
+  if (!staged) {
     const hashes = new Set(Object.values(manifest));
     if (!figures || typeof figures !== 'object' || Array.isArray(figures) ||
         Object.keys(figures).length !== hashes.size) fail('ERR_SNAPSHOT', 'Invalid figure backup');

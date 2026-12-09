@@ -164,6 +164,8 @@ class Client:
                 code = response.get("code")
             except (ValueError, AttributeError):
                 message, code = error.reason, None
+            if path == "/api/sync/figures" and error.code == 404 and code == "ERR_ROUTE":
+                raise ValueError("Upgrade the Fineleaf server to publish figures.") from error
             raise ValueError(f"HTTP {error.code}: {message}" + (f" ({code})" if code else "")) from error
 
 
@@ -190,7 +192,7 @@ def publish_paper(client, paper, figures_dir, ids):
                     raise ValueError(f"Invalid figure source: {src!r}")
                 names.add(checked_figure_name(src[8:]))
     inventory = client.request("/api/sync/figures")
-    available = set(inventory["figures"].values())
+    available = set(inventory["figures"].values()).union(inventory.get("staged", []))
     manifest = {}
     for name in sorted(names):
         path = (figures_dir / name).resolve()

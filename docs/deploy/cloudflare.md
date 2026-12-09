@@ -52,7 +52,7 @@ Run Fineleaf globally at the edge with zero servers to maintain, backed by Cloud
    python3 src/cli/fineleaf.py push-pdf /path/to/main.pdf
    ```
 
-Existing installations using the current review schema can deploy the updated Worker against the same D1 database. The Worker applies the additive figure migration automatically. Subsequent figure changes ship with `push-paper`. The local Node server applies the same migration when it opens SQLite.
+Existing installations using the current review schema can deploy the updated Worker against the same D1 database. The Worker applies the additive figure migration automatically. Subsequent figure changes ship with `push-paper`. Publishing figure hashes changes the paper revision. Run `push-pdf` after `push-paper` to attach PDF highlights to that revision. The local Node server applies the same migration when it opens SQLite.
 
 > [!TIP]
 > You can later pull a full backup to your local machine anytime using `fineleaf.py db-export backup.json`.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -1241,12 +1241,21 @@ test('Generic document blocks validate and the public and server anchor code is 
 });
 
 test('Built Worker serves bundled assets and runs the same core against a D1-compatible database', async t => {
-  const result = spawnSync(process.execPath, ['src/adapters/build-worker.mjs'], { encoding: 'utf8' });
+  const figuresDir = await mkdtemp(join(tmpdir(), 'fineleaf-worker-figures-'));
+  t.after(() => rm(figuresDir, {recursive: true, force: true}));
+  await writeFile(join(figuresDir, 'bundled.svg'), '<svg/>');
+  const result = spawnSync(process.execPath, ['src/adapters/build-worker.mjs'], {
+    encoding: 'utf8', env: {...process.env, FINELEAF_FIGURES_DIR: figuresDir},
+  });
   assert.equal(result.status, 0, result.stderr);
   const { default: worker } = await import('../dist/worker/index.js');
   const db = openDatabase(':memory:', new URL('../dist/worker/drizzle/0000_init.sql', import.meta.url));
   t.after(() => db.close());
   const env = { DB: db, AUTH_MODE: 'none' };
+  const bundled = await worker.fetch(new Request('https://worker.test/figures/bundled.svg'), {});
+  assert.equal(bundled.status, 200);
+  assert.equal(await bundled.text(), '<svg/>');
+  assert.match(bundled.headers.get('Content-Security-Policy'), /sandbox/);
   for (const path of ['anchors.mjs', 'latex-preview.mjs']) {
     const asset = await worker.fetch(new Request('https://worker.test/' + path), env);
     assert.equal(asset.status, 200);
@@ -1316,6 +1325,7 @@ test('Figure publication is atomic across add, replace, rename, cleanup and rest
   const name = 'plot.svg';
   const path = '/figures/' + name;
   const first = await upload('<svg/>');
+  assert.deepEqual((await expect(await sync('/api/sync/figures'))).staged, [first]);
   assert.equal((await call(path)).status, 404);
   const added = await expect(await publish(name, first));
   const r = await call(path + '?v=' + first);
@@ -1339,7 +1349,7 @@ test('Figure publication is atomic across add, replace, rename, cleanup and rest
   await expect(await publish(name, first, {basePaperHash: added.paperHash}), 409, 'ERR_PAPER_VERSION');
   assert.equal((await call(path + '?v=' + first)).status, 404);
   assert.deepEqual(Buffer.from(await (await call(path + '?v=' + second)).arrayBuffer()), content);
-  assert.deepEqual(await expect(await sync('/api/sync/figures')), {paperHash: modified.paperHash, figures: {[name]: second}});
+  assert.deepEqual(await expect(await sync('/api/sync/figures')), {paperHash: modified.paperHash, figures: {[name]: second}, staged: []});
   assert.deepEqual((await expect(await sync('/api/paper'))).figureHashes, {[name]: second});
   assert.equal((await expect(await publish(name, second))).version, modified.version);
   assert.equal(db.prepare('SELECT count(*) AS n FROM review_figure_chunks WHERE hash=?').bind(first).first().n, 0);
@@ -1354,6 +1364,8 @@ test('Figure publication is atomic across add, replace, rename, cleanup and rest
   assert.equal((await call('/figures/new.webp')).status, 404);
   assert.equal(db.prepare('SELECT count(*) AS n FROM review_figure_chunks').first().n, 0);
   assert.equal(await (await call('/figures/static.svg')).text(), 'bundled');
+  await expect(await sync('/api/db/import?figures=staged', {body: snapshot}), 409, 'ERR_FIGURE_MISSING');
+  assert.deepEqual(await expect(await sync('/api/paper')), paper);
   await expect(await sync('/api/db/import', {body: snapshot}));
   assert.deepEqual(await expect(await sync('/api/db/export')), snapshot);
   await expect(await sync('/api/db/import', {body: {...snapshot, figures: {}}}), 400, 'ERR_SNAPSHOT');

@@ -1,4 +1,4 @@
-import { figureSnapshotQuery, restoreFigures, unpackFigureData } from './figures.mjs';
+import { figureSnapshotQuery, publicationBatch, restoreFigures, unpackFigureData } from './figures.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 import { flushState, flushStateQueries, restoreFlushes, unpackFlush } from './flushes.mjs';
 import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
@@ -161,7 +161,7 @@ export function changeRows(db, before, after) {
 export async function commit(db, state, statements, entries) {
   // A stale writer violates the named CHECK, rolling back its entire D1 batch.
   try {
-    await db.batch([
+    await publicationBatch(db, [
       db.prepare(`UPDATE review_revision SET version=CASE WHEN version=? AND ${snapshotEpoch}=? THEN version+1 ELSE -1 END WHERE id=1`).bind(state.version, state.epoch),
       ...statements,
       db.prepare('INSERT INTO review_audit(entry) SELECT value FROM json_each(?)').bind(JSON.stringify(entries)),
@@ -288,6 +288,6 @@ export async function importSnapshot(db, snapshot, {stagedFigures = false} = {})
   writes.push(db.prepare("UPDATE review_config SET value=? WHERE name='snapshot_epoch'").bind(crypto.randomUUID()));
   writes.push(db.prepare("INSERT INTO review_config VALUES('users_version',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value").bind(crypto.randomUUID()));
   writes.push(db.prepare("DELETE FROM review_config WHERE name='passcode_versions'"));
-  await db.batch(writes);
+  await publicationBatch(db, writes);
   return { revision };
 }

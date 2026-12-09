@@ -57,7 +57,7 @@ python3 src/cli/fineleaf.py reply c-105 \
 
 Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding context (`prefix`/`suffix`); genuinely rewritten open targets are surfaced cleanly as **Source changed** (`orphaned`) so nothing silently misaligns.
 
-`push-paper` also publishes each referenced PNG, JPEG, WebP, or SVG from the configured `figures_dir` (up to 12 MiB per file). With `--paper`, the default directory is `figures/` beside the JSON file. Identical bytes upload once. Readers see replacements on the next poll, even when the filename stays the same. Removing or renaming a figure releases its old synchronized copy when the new paper is published. Bundled figures remain available at their static paths.
+`push-paper` also publishes each referenced PNG, JPEG, WebP, or SVG from the configured `figures_dir` (up to 12 MiB per file). With `--paper`, the default directory is `figures/` beside the JSON file. The CLI skips content that is already published or was staged in the last 24 hours. Readers see replacements on the next poll, even when the filename stays the same. Removing or renaming a figure releases its old synchronized copy when the new paper is published. A synchronized figure takes precedence over a bundled file with the same name. Other bundled figures keep their static URLs.
 
 If an upload is interrupted or another author publishes first, retry `push-paper`. The current paper stays readable until its replacement is ready. Figure URLs have the same public visibility as bundled figures. Database backups include the published figure bytes.
 

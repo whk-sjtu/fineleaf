@@ -3,6 +3,7 @@
 import argparse
 import base64
 import getpass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -149,12 +150,12 @@ class Client:
             raise ValueError("Set SYNC_API_KEY or FINELEAF_TOKEN to connect to Fineleaf")
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def request(self, path, body=None, method=None, include_headers=False):
+    def request(self, path, body=None, method=None, include_headers=False, binary=False):
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode() if body is not None else None
         request = urllib.request.Request(self.url + path, data=data, headers=self.headers, method=method)
         try:
             with self.opener.open(request, timeout=60) as response:
-                result = json.load(response)
+                result = response.read() if binary else json.load(response)
                 return (result, response.headers) if include_headers else result
         except urllib.error.HTTPError as error:
             try:
@@ -164,6 +165,73 @@ class Client:
             except (ValueError, AttributeError):
                 message, code = error.reason, None
             raise ValueError(f"HTTP {error.code}: {message}" + (f" ({code})" if code else "")) from error
+
+
+FIGURE_NAME = re.compile(r"[\w-][\w.-]*\.(?:png|jpe?g|webp|svg)", re.ASCII | re.IGNORECASE)
+
+
+def checked_figure_name(name):
+    if not isinstance(name, str) or len(name) > 255 or not FIGURE_NAME.fullmatch(name):
+        raise ValueError(f"Invalid figure filename: {name!r}")
+    return name
+
+
+def stage_bytes(client, digest, data):
+    client.request("/api/sync/figures", {"hash": digest, "data": base64.b64encode(data).decode("ascii")})
+
+
+def publish_paper(client, paper, figures_dir, ids):
+    names = set()
+    for block in paper["blocks"]:
+        if block["type"] == "figure":
+            for image in [block, *block.get("images", [])]:
+                src = image.get("src")
+                if not isinstance(src, str) or not src.startswith("figures/"):
+                    raise ValueError(f"Invalid figure source: {src!r}")
+                names.add(checked_figure_name(src[8:]))
+    inventory = client.request("/api/sync/figures")
+    available = set(inventory["figures"].values())
+    manifest = {}
+    for name in sorted(names):
+        path = (figures_dir / name).resolve()
+        if path.parent != figures_dir.resolve() or not path.is_file():
+            raise ValueError(f"Missing or inaccessible figure: {name}")
+        if path.stat().st_size > 12 * 1024 * 1024:
+            raise ValueError(f"Figure exceeds the 12 MiB limit: {name}")
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest not in available:
+            stage_bytes(client, digest, data)
+            available.add(digest)
+        manifest[name] = digest
+    return client.request("/api/sync/paper", {"paper_data": paper, "appliedCommentIds": ids,
+                                              "figureHashes": manifest, "basePaperHash": inventory["paperHash"]})
+
+
+def export_database(client):
+    snapshot = client.request("/api/db/export?figures=manifest")
+    manifest = (snapshot.get("paper") or {}).get("document", {}).get("figureHashes", {})
+    if manifest:
+        figures = {}
+        for name, digest in manifest.items():
+            checked_figure_name(name)
+            if digest not in figures:
+                data = client.request("/figures/" + name + "?v=" + digest, binary=True)
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("Figure changed during backup. Retry db-export.")
+                figures[digest] = base64.b64encode(data).decode("ascii")
+        snapshot["figures"] = figures
+    return snapshot
+
+
+def import_database(client, snapshot):
+    figures = snapshot.pop("figures", {})
+    manifest = (snapshot.get("paper") or {}).get("document", {}).get("figureHashes", {})
+    if set(figures) != set(manifest.values()):
+        raise ValueError("Snapshot figure data does not match the paper")
+    for digest, encoded in figures.items():
+        client.request("/api/sync/figures", {"hash": digest, "data": encoded})
+    return client.request("/api/db/import?figures=staged", snapshot)
 
 
 def init(config_path, tex, pdf):
@@ -316,7 +384,7 @@ def main():
     override = {key: getattr(args, key, None)
                 for key in ("tex", "bbl", "bib", "aux", "out", "figures_dir", "figure_map", "pdf")}
     if args.command == "push-paper":
-        override = {"parser": args.parser}
+        override = {"parser": args.parser, "out": args.paper.resolve() if args.paper else None}
     elif args.command != "build":
         override = {}
     else:
@@ -347,7 +415,7 @@ def main():
         else:
             paper = read_json(config["out"])
         ids = [item.strip() for item in args.apply.split(",") if item.strip()]
-        result = client.request("/api/sync/paper", {"paper_data": paper, "appliedCommentIds": ids})
+        result = publish_paper(client, paper, config["figures_dir"], ids)
         print(f"Version {result['version']} · {result['archived']} archived · {len(result['orphaned'])} orphaned")
         if result["orphaned"]:
             print(", ".join(result["orphaned"]))
@@ -356,7 +424,11 @@ def main():
         if not path:
             raise ValueError("Set pdf in paper.config.json or supply a PDF path")
         paper, headers = client.request("/api/paper", include_headers=True)
-        if config["out"].is_file() and read_json(config["out"]) != paper:
+        # The server adds content hashes to the published document.
+        def manuscript(document):
+            return {key: value for key, value in document.items() if key != "figureHashes"}
+
+        if config["out"].is_file() and manuscript(read_json(config["out"])) != manuscript(paper):
             raise ValueError("The local paper differs from the published version. Run push-paper first.")
         if args.map:
             data, mapping = path.read_bytes(), read_json(args.map)
@@ -379,11 +451,11 @@ def main():
     elif args.command == "user":
         user_command(args, client)
     elif args.command == "db-export":
-        snapshot = client.request("/api/db/export")
+        snapshot = export_database(client)
         write_json(args.file, snapshot, private=True)
         print(f"Exported version {snapshot['revision']} · {args.file}")
     elif args.command == "db-import":
-        result = client.request("/api/db/import", read_json(args.file))
+        result = import_database(client, read_json(args.file))
         print(f"Restored version {result['revision']}")
 
 

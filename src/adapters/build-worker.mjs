@@ -47,6 +47,8 @@ cpSync(resolve(root, 'drizzle'), resolve(out, 'drizzle'), { recursive: true });
 cpSync(resolve(root, 'src/adapters/worker.mjs'), resolve(out, 'adapters/worker.mjs'));
 writeFileSync(resolve(out, 'index.js'), "export {default} from './adapters/worker.mjs';\n");
 writeFileSync(resolve(out, 'adapters/assets.mjs'),
+  'export const figureSchema = ' + JSON.stringify(readFileSync(resolve(root, 'drizzle/0001_figures.sql'), 'utf8')
+    .split(';').map(sql => sql.trim()).filter(Boolean)) + ';\n' +
   'export const assets = ' + JSON.stringify(assets) + ';\n' +
   'export const seedPaper = ' + JSON.stringify(seedPaper) + ';\n' +
   'export const seedComments = ' + JSON.stringify(seedComments) + ';\n');

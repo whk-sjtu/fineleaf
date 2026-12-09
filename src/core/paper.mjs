@@ -1,3 +1,4 @@
+import { figureType } from './figure-names.mjs';
 import { projection } from './anchors.mjs';
 
 const safeId = /^[\w.:-]+$/;
@@ -71,7 +72,7 @@ export function paperBlocks(paper) {
 }
 
 function validateImage(image) {
-  if (typeof image?.src !== 'string' || !/^figures\/[\w.-]+\.(png|jpe?g|webp|svg)$/.test(image.src)) {
+  if (typeof image?.src !== 'string' || !image.src.startsWith('figures/') || !figureType(image.src.slice(8))) {
     throw Error('Invalid figure source');
   }
   for (const dimension of ['width', 'height']) {

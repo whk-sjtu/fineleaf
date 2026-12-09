@@ -8,6 +8,8 @@ export function openDatabase(path, schema = new URL('../../drizzle/0000_init.sql
     sqlite.exec('BEGIN IMMEDIATE;\n' + readFileSync(schema, 'utf8') + '\nCOMMIT;');
   }
 
+  sqlite.exec(readFileSync(new URL('../../drizzle/0001_figures.sql', import.meta.url), 'utf8'));
+
   class Statement {
     constructor(query, args = []) {
       this.statement = sqlite.prepare(query);

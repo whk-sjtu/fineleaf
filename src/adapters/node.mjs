@@ -1,3 +1,4 @@
+import { svgPolicy } from '../core/figure-names.mjs';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
@@ -31,7 +32,7 @@ function serveFiles(figuresDir) {
       if (!info.isFile()) return null;
       const headers = { 'Content-Type': contentType(path), 'Content-Length': String(info.size),
         'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
-      if (headers['Content-Type'] === 'image/svg+xml') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      if (headers['Content-Type'] === 'image/svg+xml') headers['Content-Security-Policy'] = svgPolicy;
       return new Response(request.method === 'HEAD' ? null : Readable.toWeb(createReadStream(path)), { headers });
     } catch (error) {
       if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;

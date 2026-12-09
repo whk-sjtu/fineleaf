@@ -1,3 +1,4 @@
+import { figureSnapshotQuery, restoreFigures, unpackFigureData } from './figures.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 import { flushState, flushStateQueries, restoreFlushes, unpackFlush } from './flushes.mjs';
 import { decode64, encode64, fail, sha256, unhex } from './http.mjs';
@@ -58,7 +59,9 @@ export async function initialize(db, seedPaper, seedComments = []) {
   const statements = [];
   if (seedPaper) {
     paperBlocks(seedPaper);
-    const document = jsonValue(seedPaper);
+    // Seed figures are served by the static adapter until the first upload.
+    const {figureHashes, ...seed} = seedPaper;
+    const document = jsonValue(seed);
     statements.push(db.prepare(`INSERT OR IGNORE INTO review_paper(id,document,hash,updated_at)
       SELECT 1,?,?,? WHERE ${absent}`).bind(document, await sha256(document), now));
   }
@@ -170,8 +173,8 @@ export async function commit(db, state, statements, entries) {
   }
 }
 
-export async function exportSnapshot(db) {
-  const [revision, paper, comments, replies, audit, users, pdf, chunks, flushes] = await db.batch([
+export async function exportSnapshot(db, {includeFigures = true} = {}) {
+  const [revision, paper, comments, replies, audit, users, pdf, chunks, flushes, figures] = await db.batch([
     db.prepare('SELECT version FROM review_revision WHERE id=1'),
     db.prepare('SELECT document,hash,updated_at FROM review_paper WHERE id=1'),
     db.prepare('SELECT payload,archived FROM review_comments ORDER BY rowid'),
@@ -181,6 +184,7 @@ export async function exportSnapshot(db) {
     db.prepare('SELECT hash,sync_map FROM review_pdf WHERE id=1'),
     db.prepare('SELECT hex(data) AS data FROM review_pdf_chunks ORDER BY part'),
     db.prepare('SELECT * FROM review_flushes ORDER BY rowid'),
+    ...(includeFigures ? [figureSnapshotQuery(db)] : []),
   ]);
   const p = paper.results[0], f = pdf.results[0];
   const data = f && new Uint8Array(chunks.results.reduce((size, row) => size + row.data.length / 2, 0));
@@ -191,9 +195,12 @@ export async function exportSnapshot(db) {
       offset += chunk.data.length / 2;
     }
   }
+  const document = p && JSON.parse(p.document);
   return {
-    schemaVersion: 2, revision: revision.results[0].version,
-    paper: p ? { ...p, document: JSON.parse(p.document) } : null,
+    schemaVersion: document?.figureHashes ? 3 : 2,
+    ...(document?.figureHashes && includeFigures && {figures: unpackFigureData(figures.results)}),
+    revision: revision.results[0].version,
+    paper: p ? { ...p, document } : null,
     comments: comments.results.map(row => ({ ...JSON.parse(row.payload), archived: Boolean(row.archived) })),
     replies: replies.results.map(row => ({ commentId: row.comment_id, ...JSON.parse(row.payload) })),
     audit: audit.results.map(row => ({ id: row.id, entry: JSON.parse(row.entry) })),
@@ -203,10 +210,10 @@ export async function exportSnapshot(db) {
   };
 }
 
-export async function importSnapshot(db, snapshot) {
+export async function importSnapshot(db, snapshot, {stagedFigures = false} = {}) {
   const { schemaVersion, revision, paper, comments, replies, audit, users, pdf, flushes } = snapshot;
   const invalid = () => fail('ERR_SNAPSHOT', 'Invalid Fineleaf snapshot');
-  if (schemaVersion !== 2 || !Number.isSafeInteger(revision) || revision < 0 ||
+  if (schemaVersion !== (paper?.document?.figureHashes ? 3 : 2) || !Number.isSafeInteger(revision) || revision < 0 ||
       ![comments, replies, audit, users].every(Array.isArray)) invalid();
   await ensurePresenceTable(db);
   const writes = ['replies', 'comments', 'audit', 'paper', 'pdf', 'pdf_chunks', 'presence_actors', 'flushes']
@@ -221,6 +228,7 @@ export async function importSnapshot(db, snapshot) {
     if (paper.hash !== await sha256(document) || typeof paper.updated_at !== 'string') invalid();
     insert('INSERT INTO review_paper VALUES(1,?,?,?)', [[document, paper.hash, paper.updated_at]]);
   }
+  writes.push(...await restoreFigures(db, paper?.document, snapshot.figures ?? {}, stagedFigures));
   const roots = new Set();
   for (const comment of comments) {
     if (!validId(comment?.id) || roots.has(comment.id) ||

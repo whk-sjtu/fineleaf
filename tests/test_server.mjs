@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1264,6 +1265,17 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
     method: 'POST', body: JSON.stringify({ note: 'Worker flush' }), headers: { Authorization: 'Bearer ' + token },
   }), env), 201);
   assert.equal(flush.status, 'queued');
+  env.SYNC_API_KEY = 'worker-fixture';
+  const post = (action, body) => worker.fetch(new Request('https://worker.test/api/sync/' + action, {
+    method: 'POST', headers: {'X-Sync-Key': env.SYNC_API_KEY}, body: JSON.stringify(body),
+  }), env);
+  const bytes = Buffer.from('<svg/>'), hash = createHash('sha256').update(bytes).digest('hex');
+  await expect(await post('figures', {hash, data: bytes.toString('base64')}));
+  await expect(await post('paper', {paper_data: {...paper, blocks: [{id: 'plot', type: 'figure',
+    src: 'figures/plot.svg', caption: 'Plot', number: '1'}]}, figureHashes: {'plot.svg': hash}}));
+  const image = await worker.fetch(new Request('https://worker.test/figures/plot.svg?v=' + hash), env);
+  assert.equal(await image.text(), '<svg/>');
+  assert.match(image.headers.get('Content-Security-Policy'), /sandbox/);
 });
 
 test('An up-to-date poll returns presence and Flush state and omits the thread snapshot', async t => {
@@ -1284,4 +1296,90 @@ test('An up-to-date poll returns presence and Flush state and omits the thread s
   assert.equal(restored.version, state.version);
   assert.notEqual(restored.epoch, state.epoch);
   assert.deepEqual(restored.comments, []);
+});
+
+test('Figure publication is atomic across add, replace, rename, cleanup and restore', async t => {
+  const {call, sync, db} = fixture(t, 'none', {}, {staticAsset: path =>
+    path === '/figures/static.svg' ? new Response('bundled') : null});
+  const doc = name => ({...paper, blocks: [...paper.blocks, {
+    id: 'fig', type: 'figure', number: '1', caption: 'Sample', src: 'figures/' + name,
+  }]});
+  const upload = async data => {
+    const bytes = Buffer.from(data);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await expect(await sync('/api/sync/figures', {body: {hash, data: bytes.toString('base64')}}));
+    return hash;
+  };
+  const publish = (name, hash, extra) => sync('/api/sync/paper', {body: {
+    paper_data: doc(name), figureHashes: {[name]: hash}, ...extra,
+  }});
+  const name = 'plot.svg';
+  const path = '/figures/' + name;
+  const first = await upload('<svg/>');
+  assert.equal((await call(path)).status, 404);
+  const added = await expect(await publish(name, first));
+  const r = await call(path + '?v=' + first);
+  assert.equal(await r.text(), '<svg/>');
+  assert.equal(r.headers.get('Content-Type'), 'image/svg+xml');
+  assert.equal(r.headers.get('Content-Security-Policy'), "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  assert.match(r.headers.get('Cache-Control'), /immutable/);
+  const head = await call(path, {method: 'HEAD'});
+  assert.equal(head.headers.get('ETag'), '"' + first + '"');
+  assert.equal(head.headers.get('Content-Length'), '6');
+  assert.match(head.headers.get('Cache-Control'), /no-cache/);
+  assert.equal(await head.text(), '');
+  assert.equal((await call(path, {headers: {'If-None-Match': 'W/' + head.headers.get('ETag')}})).status, 304);
+  const content = Buffer.alloc(2 * 1024 * 1024 + 1, 37);
+  const second = await upload(content);
+  await expect(await publish(name, '0'.repeat(64)), 409, 'ERR_FIGURE_MISSING');
+  await expect(await sync('/api/sync/figures', {body: {hash: second, data: 'YQ=='}}), 400, 'ERR_FIGURE_DATA');
+  assert.equal((await call(path)).headers.get('ETag'), head.headers.get('ETag'));
+  const modified = await expect(await publish(name, second, {basePaperHash: added.paperHash}));
+  assert.notEqual(modified.paperHash, added.paperHash);
+  await expect(await publish(name, first, {basePaperHash: added.paperHash}), 409, 'ERR_PAPER_VERSION');
+  assert.equal((await call(path + '?v=' + first)).status, 404);
+  assert.deepEqual(Buffer.from(await (await call(path + '?v=' + second)).arrayBuffer()), content);
+  assert.deepEqual(await expect(await sync('/api/sync/figures')), {paperHash: modified.paperHash, figures: {[name]: second}});
+  assert.deepEqual((await expect(await sync('/api/paper'))).figureHashes, {[name]: second});
+  assert.equal((await expect(await publish(name, second))).version, modified.version);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM review_figure_chunks WHERE hash=?').bind(first).first().n, 0);
+  assert.ok(db.prepare('SELECT max(length(data)) AS n FROM review_figure_chunks').first().n <= 512 * 1024);
+  const snapshot = await expect(await sync('/api/db/export'));
+  assert.equal(snapshot.schemaVersion, 3);
+  assert.deepEqual(snapshot.figures, {[second]: content.toString('base64')});
+  await expect(await publish('new.webp', second));
+  assert.equal((await call(path)).status, 404);
+  assert.equal((await call('/figures/new.webp')).headers.get('Content-Type'), 'image/webp');
+  await expect(await sync('/api/sync/paper', {body: {paper_data: paper}}));
+  assert.equal((await call('/figures/new.webp')).status, 404);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM review_figure_chunks').first().n, 0);
+  assert.equal(await (await call('/figures/static.svg')).text(), 'bundled');
+  await expect(await sync('/api/db/import', {body: snapshot}));
+  assert.deepEqual(await expect(await sync('/api/db/export')), snapshot);
+  await expect(await sync('/api/db/import', {body: {...snapshot, figures: {}}}), 400, 'ERR_SNAPSHOT');
+  assert.deepEqual(Buffer.from(await (await call(path)).arrayBuffer()), content);
+  for (const bad of ['.secret.png', '../a.svg', 'a/b.png', 'a.html', 'a%2fb.png', 'x\\y.svg']) {
+    await expect(await publish(bad, first), 400, 'ERR_PAPER');
+    assert.equal((await call('/figures/' + encodeURIComponent(bad))).status, 404);
+  }
+  await expect(await call('/api/sync/figures'), 401);
+});
+
+test('Node upgrades an existing review database and preserves the paper revision', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fineleaf-figure-upgrade-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const file = join(dir, 'review.db');
+  const original = openDatabase(file);
+  const app = createApp({seedPaper: paper});
+  const request = new Request('http://localhost/api/paper', {headers: {'X-Sync-Key': 'fixture'}});
+  const before = await app.fetch(request, {DB: original, AUTH_MODE: 'none', SYNC_API_KEY: 'fixture'});
+  for (const table of ['review_figures', 'review_figure_chunks', 'review_figure_blobs']) {
+    original.prepare('DROP TABLE ' + table).run();
+  }
+  original.close();
+  const {sync} = fixture(t, 'none', {}, {db: openDatabase(file)});
+  const current = await sync('/api/paper');
+  assert.equal(current.headers.get('X-Paper-Hash'), before.headers.get('X-Paper-Hash'));
+  assert.deepEqual(await current.json(), paper);
+  assert.deepEqual((await expect(await sync('/api/sync/figures'))).figures, {});
 });

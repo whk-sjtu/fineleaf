@@ -30,6 +30,7 @@ NODE = shutil.which("node")
 
 sys.path.insert(0, str(CLI.parent))
 import watch
+import fineleaf
 
 FAKE_RUNNER = r"""
 import json
@@ -349,6 +350,57 @@ A complete first paragraph exercises publication through the combined command li
         self.assertEqual(self.read_api("/api/state")["comments"], [])
         self.run_cli("db-import", snapshot)
         self.assertEqual(self.read_api("/api/state")["comments"], status["comments"])
+
+    def test_push_prebuilt_figures_and_restore_against_live_node(self):
+        self.env["SYNC_API_KEY"] = "fixture-key"
+        self.start("none", self.root / "empty-server-figures")
+        directory = self.root / "prebuilt"
+        figures = directory / "figures"
+        figures.mkdir(parents=True)
+        source = directory / "paper.json"
+        block = {"id": "plot", "type": "figure", "src": "figures/one.svg", "number": "1",
+                 "images": [{"src": "figures/one.svg"}, {"src": "figures/two.png"}], "caption": "Sample"}
+        source.write_text(json.dumps({"title": "Paper", "authors": "", "affiliation": "", "blocks": [block]}))
+        (figures / "one.svg").write_bytes(b"<svg/>")
+        (figures / "two.png").write_bytes(b"fixture" * 100000)
+        push = lambda: self.run_cli("push-paper", "--paper", source)
+        push()
+        version = self.read_api("/api/state")["version"]
+        push()
+        self.assertEqual(self.read_api("/api/state")["version"], version)
+        backup = self.root / "backup.json"
+        self.run_cli("db-export", backup)
+        self.assertEqual(len(json.loads(backup.read_text())["figures"]), 2)
+        (figures / "one.svg").write_bytes(b"<svg></svg>")
+        push()
+        with urllib.request.urlopen(self.url + "/figures/one.svg") as response:
+            self.assertEqual(response.read(), b"<svg></svg>")
+        self.run_cli("db-import", backup)
+        with urllib.request.urlopen(self.url + "/figures/one.svg") as response:
+            self.assertEqual(response.read(), b"<svg/>")
+        (figures / "one.svg").unlink()
+        (figures / "one.svg").symlink_to(source)
+        self.run_cli("push-paper", "--paper", source, success=False)
+        self.assertEqual(self.read_api("/api/state")["version"], version)
+
+    def test_unchanged_and_duplicate_figure_bytes_skip_upload(self):
+        figures = self.root / "figures"
+        figures.mkdir()
+        for name in ("a.png", "copy.png"):
+            (figures / name).write_bytes(b"same")
+        doc = {"blocks": [{"type": "figure", "src": "figures/a.png", "images": [{"src": "figures/copy.png"}]}]}
+        client = Mock()
+        client.request.side_effect = [{"figures": {}, "paperHash": None}, {}, {}]
+        fineleaf.publish_paper(client, doc, figures, [])
+        self.assertEqual(client.request.call_count, 3)
+        manifest = client.request.call_args.args[1]["figureHashes"]
+        client.reset_mock()
+        client.request.side_effect = [{"figures": manifest, "paperHash": "previous"}, {}]
+        fineleaf.publish_paper(client, doc, figures, [])
+        self.assertEqual([c.args[0] for c in client.request.call_args_list], ["/api/sync/figures", "/api/sync/paper"])
+        doc["blocks"][0]["src"] = "figures/../escape.png"
+        with self.assertRaisesRegex(ValueError, "Invalid figure filename"):
+            fineleaf.publish_paper(client, doc, figures, [])
 
     def test_account_management_against_live_node(self):
         key = "cli-fixture-api-key"

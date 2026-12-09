@@ -1574,7 +1574,11 @@ async function checkDelayedThreadWrites() {
               if (!success) throw Error('offline');
             }
           }
-          return transport(...args);
+          const result = await transport(...args);
+          if (window.holdPostResponse && args[1]?.method === 'POST' && args[0] === './api/comments') {
+            await new Promise(resolve => { window.confirmPost = resolve; });
+          }
+          return result;
         };
       });
       await page.goto(origin + '/?lang=en&panes=text,comments');
@@ -1590,12 +1594,26 @@ async function checkDelayedThreadWrites() {
       assert.equal(await page.locator('#ed-suggestion').inputValue(), 'Use $x^2$.');
       assert.equal(await page.locator('#ed-title').inputValue(), 'Draft title');
       await countIs(page, '.comment-card, .ann-mark', 0);
-      await page.evaluate(() => { window.holdWrite = false; });
+      await page.evaluate(() => { window.holdWrite = false; window.holdPostResponse = true; });
       await page.locator('#editor-submit').click();
-      await visible(page, '.comment-card:not([aria-busy])');
+      await page.waitForFunction(() => !!window.confirmPost);
+      const otherBlock = paper.blocks.find(b => b.type === 'paragraph' && !['p-sec-1-2','p-sec-1-3'].includes(b.id) &&
+        /^[\w ,.-]{35}/.test(b.html));
+      const other = await page.request.post(origin + '/api/comments', {headers: {'X-Sync-Key': syncKey},
+        data: {blockId: otherBlock.id, quote: otherBlock.html.slice(0, 35), title: 'Other thread', comment: 'Review this.'}});
+      assert.equal(other.status(), 201);
+      await page.getByText('Other thread', {exact:true}).waitFor({timeout:12000});
+      assert.equal(await card.count(), 1);
+      assert.equal(await card.getAttribute('aria-busy'), 'true');
+      await page.evaluate(() => { window.holdPostResponse = false; window.confirmPost(); });
+      await countIs(page, '.comment-card[aria-busy]', 0);
       const original = await card.elementHandle();
       await page.evaluate(() => { window.holdWrite = true; });
-      await card.locator('[data-accept-source]').click();
+      await card.locator('[data-act-edit]').click();
+      await card.locator('[data-accept-source]').evaluate(button => button.click());
+      await page.locator('#editor-submit').click();
+      await textIs(page, '#toast', 'Saving…');
+      await page.locator('#editor-cancel').click();
       await visible(page, '.ann-accepted');
       assert.equal(await original.evaluate(node => node.isConnected && node.matches('.is-accepted[aria-busy]')), true);
       await card.locator('[data-accept-source]').evaluate(button => button.click());
@@ -1622,9 +1640,17 @@ async function checkDelayedThreadWrites() {
         data: {blockId, quote, title: 'Concurrent note', comment: 'Discuss this selection.'}});
       assert.equal(remote.status(), 201);
       const {comment} = await remote.json();
+      await card.locator('[data-act-edit]').click();
       await page.evaluate(() => window.releaseWrite(true));
+      await countIs(page, '.comment-card[aria-busy]', 0);
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Draft title');
+      await page.locator('#editor-cancel').click();
       await visible(page, `.comment-card.is-active[data-comment-id="${comment.id}"]`);
       assert.equal(await page.locator('#ed-title').inputValue(), 'My draft');
+      await page.locator('#ed-title').fill('Keep edited recovery');
+      await card.locator('[data-act-edit]').evaluate(button => button.click());
+      await page.locator('#editor-cancel').click();
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Keep edited recovery');
       await countIs(page, '.comment-card[aria-busy]', 0);
     }, {viewport:{width:1440, height:900}, overlapConflict:true});
     console.log('PASS delayed writes: provisional post, rollback, retained drafts, duplicate clicks, card and filter identity');
@@ -1789,6 +1815,15 @@ async function checkMultiBlockPreviews() {
         const group = page.locator('[data-block-group="p-single"]');
         await group.locator('.ann-accepted-block + p').getByText('After.').waitFor();
         assert.equal(await group.locator('p').first().textContent(), 'Before. ');
+        const suffixCard = await postNote(page, '[data-block-group="p-single"]', 'After.', 'Suffix note', 'Next.');
+        await countIs(page, '.comment-card[aria-busy]', 0);
+        const suffixId = await suffixCard.getAttribute('data-comment-id');
+        const suffixMark = group.locator('.ann-accepted-block + p mark');
+        assert.equal(await suffixMark.getAttribute('data-comment-id'), suffixId);
+        await single.locator('.cc-title').click();
+        await suffixMark.click();
+        assert.match(await suffixCard.getAttribute('class'), /is-active/);
+        await single.locator('.cc-title').click();
         await single.getByRole('button', {name: 'Undo', exact: true}).click();
         await textIs(page, block('p-single'), fixture.blocks.at(-1).html);
         await noOverflow(page, workspace);

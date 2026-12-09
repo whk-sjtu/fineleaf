@@ -1,6 +1,6 @@
 // Each in-flight write owns its thread until confirmation or rollback. A reset
 // invalidates old callbacks even if another session is saving the same ID.
-export function threadWrites() {
+export function threadWrites(onViewError) {
   const owners = new Map();
   let epoch = 0;
   return {
@@ -30,6 +30,11 @@ export function threadWrites() {
           owners.delete(id);
           commit(response);
         }
+      } catch (error) {
+        // The request may already have committed. Rebuild from the authoritative
+        // state in this case instead of treating a rendering exception as a rejection.
+        if (!onViewError) throw error;
+        onViewError(error);
       } finally {
         if (owners.get(id) === token) owners.delete(id);
         epoch++;

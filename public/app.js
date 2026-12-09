@@ -45,7 +45,13 @@ import { initializeTheme } from './theme.mjs';
   let pollTimer;
   let stateVersion, stateEpoch;
   let syncGeneration = 0;
-  const writes = threadWrites();
+  let rebuildOnPoll = false;
+  const writes = threadWrites(error => {
+    console.warn('Refreshing annotations after a view update failed', error);
+    rebuildOnPoll = true;
+    toast('ERR_INTERNAL');
+    startPolling(0);
+  });
   const updateCard = new WeakMap();
 
   // Performance caches: pre-rendered KaTeX HTML per paragraph & unsaved reply drafts
@@ -702,7 +708,11 @@ import { initializeTheme } from './theme.mjs';
   const usersSummary = $('users-summary');
   const usersList = $('users-list');
   const usersAddForm = $('users-add-form');
-  const userWrites = threadWrites();
+  const userWrites = threadWrites(error => {
+    console.warn('Unable to update the account dialog', error);
+    resetUsersDialog();
+    toast('ERR_INTERNAL');
+  });
   let usersGeneration = 0;
   let usersData = [];
   let usersRowPanel = null;
@@ -1112,20 +1122,20 @@ import { initializeTheme } from './theme.mjs';
     updateCountersAndTOC();
   }
 
-  function startPolling() {
+  function startPolling(delay = 5000) {
     clearTimeout(pollTimer);
     const generation = ++syncGeneration;
-    pollTimer = setTimeout(() => pollState(generation), 5000);
+    pollTimer = setTimeout(() => pollState(generation), delay);
   }
 
   async function pollState(generation) {
     if (generation !== syncGeneration || !auth) return;
     try {
-      if (document.visibilityState !== 'visible' || writes.busy) return;
+      if (document.visibilityState !== 'visible') return;
       viewer.refresh();
       const epoch = writes.epoch;
       const flushRevision = flushEpoch;
-      const state = await api('./api/state', {headers: stateEpoch ?
+      const state = await api('./api/state', {headers: stateEpoch && !rebuildOnPoll ?
         {'X-Fineleaf-Known-State': stateEpoch + ':' + stateVersion} : {}});
       if (generation !== syncGeneration || epoch !== writes.epoch) return;
       if (syncIdentity(state)) {
@@ -1135,7 +1145,8 @@ import { initializeTheme } from './theme.mjs';
       }
       renderPresence(state.onlineUsers);
       if (!flushRequest && flushRevision === flushEpoch) syncFlushState(state);
-      if ((state.paperHash || 'seed') !== paperHash) {
+      if (rebuildOnPoll || (state.paperHash || 'seed') !== paperHash) {
+        if (writes.busy) return; // The pending drafts are anchored to the current paper.
         const [paper, full] = await Promise.all([api('./api/paper'), state.comments ? state : api('./api/state')]);
         if (generation !== syncGeneration || epoch !== writes.epoch) return;
         paperData = paper.document;
@@ -1145,10 +1156,14 @@ import { initializeTheme } from './theme.mjs';
         stateEpoch = full.epoch;
         renderPaper();
         initializeAnnotations();
+        rebuildOnPoll = false;
       } else if (state.comments && (state.version !== stateVersion || state.epoch !== stateEpoch)) {
-        reconcileComments(state.comments);
-        stateVersion = state.version;
-        stateEpoch = state.epoch;
+        if (!writes.busy || state.epoch === stateEpoch) reconcileComments(state.comments);
+        // Advance the poll cursor only after incorporating the whole snapshot.
+        if (!writes.busy) {
+          stateVersion = state.version;
+          stateEpoch = state.epoch;
+        }
       }
       $('sync-error').hidden = true;
     } catch {
@@ -1160,13 +1175,18 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
+  function writeComment(path, method, body) {
+    return api(path, {method, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000)});
+  }
+
   function saveThreadChange(id, suffix, method, body, message, onSaved) {
+    if (writes.has(id)) return toast('savingNote');
     return writes.run(id, {
       start() {
         const card = cardFor(id);
         if (card) setCardBusy(card, true);
       },
-      request: () => api('./api/comments/' + encodeURIComponent(id) + suffix, {method, body: JSON.stringify(body)}),
+      request: () => writeComment('./api/comments/' + encodeURIComponent(id) + suffix, method, body),
       commit(response) {
         if (response.version === stateVersion + 1) stateVersion = response.version;
         refreshThread(response.comment && normalizeComment(response.comment), id);
@@ -1182,13 +1202,23 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function reconcileComments(list) {
+    const creating = [];
     const incoming = new Map(normalizeComments(list).map(c => [c.id, c]));
     for (const previous of [...comments]) {
       const next = incoming.get(previous.id);
+      if (writes.has(previous.id)) {
+        incoming.delete(previous.id);
+        if (previous.id.startsWith('pending-')) creating.push(previous);
+        continue;
+      }
       if (!next || JSON.stringify(next) !== JSON.stringify(previous)) refreshThread(next, previous.id);
       incoming.delete(previous.id);
     }
-    for (const next of incoming.values()) refreshThread(next);
+    for (const next of incoming.values()) {
+      // A poll can see the committed post before POST delivers its canonical ID.
+      if (creating.some(c => c.blockId === next.blockId && c.author?.id === next.author?.id)) continue;
+      refreshThread(next);
+    }
   }
 
   function cardFor(id) {
@@ -1240,6 +1270,14 @@ import { initializeTheme } from './theme.mjs';
   const anchorFields = ['blockId', 'endBlockId', 'anchorStatus', 'anchorExact', 'anchorOffset', 'prefix',
     'suffix', 'anchorStart', 'anchorEnd', 'quote'];
 
+  function annotationRoots(comment) {
+    const roots = commentBlockIds(comment).map(id => {
+      const base = baseBlockHtml.get(id);
+      return base?.group || base?.element;
+    });
+    return [...roots, $('paper-popover')].filter(Boolean);
+  }
+
   function refreshThread(next, previousId = next?.id) {
     const id = previousId;
     const index = comments.findIndex(c => c.id === id);
@@ -1259,9 +1297,9 @@ import { initializeTheme } from './theme.mjs';
       if (resolvedAnchors.has(previous)) resolvedAnchors.set(next, resolvedAnchors.get(previous));
       if (renamed) {
         // An open provisional thread only owns highlights in its selected blocks.
-        for (const root of [...commentBlockIds(next).map(key => baseBlockHtml.get(key)?.element), $('paper-popover')]) {
-          if (root?.dataset.commentId === id) root.dataset.commentId = next.id;
-          for (const mark of root?.querySelectorAll(`[data-comment-id="${CSS.escape(id)}"]`) || []) {
+        for (const root of annotationRoots(next)) {
+          if (root.dataset.commentId === id) root.dataset.commentId = next.id;
+          for (const mark of root.querySelectorAll(`[data-comment-id="${CSS.escape(id)}"]`)) {
             mark.dataset.commentId = next.id;
           }
         }
@@ -1304,7 +1342,7 @@ import { initializeTheme } from './theme.mjs';
         refreshThread(next);
         if (!cardFor(id)) toast('savingNote');
       },
-      request: () => api(path, {method, body: JSON.stringify(body)}),
+      request: () => writeComment(path, method, body),
       commit(response) {
         if (response.version === stateVersion + 1) stateVersion = response.version;
         refreshThread(normalizeComment(response.comment), id);
@@ -2213,13 +2251,8 @@ import { initializeTheme } from './theme.mjs';
       card?.classList.toggle('is-active', active);
       card?.classList.toggle('is-compact', !active && replyingCommentId !== id);
       const comment = comments.find(c => c.id === id);
-      const roots = commentBlockIds(comment).map(blockId => {
-        const base = baseBlockHtml.get(blockId);
-        return base?.group || base?.element;
-      });
       const selector = `[data-comment-id="${CSS.escape(id)}"]`;
-      for (const root of [...roots, $('paper-popover')]) {
-        if (!root) continue;
+      for (const root of annotationRoots(comment)) {
         if (root.matches(selector)) root.classList.toggle('is-active', active);
         root.querySelectorAll(selector).forEach(mark => mark.classList.toggle('is-active', active));
       }
@@ -2290,6 +2323,10 @@ import { initializeTheme } from './theme.mjs';
 
   // === Draggable Expandable Editor Overlay ===
   function openEditor(ctx) {
+    if (editorCtx?.recovered) {
+      recoveredDrafts.unshift({...editorCtx, title: $('ed-title').value,
+        instruction: $('ed-instruction').value, suggestion: $('ed-suggestion').value});
+    }
     editorCtx = ctx;
     setWorking($('editor-submit'), false);
     const isReply = ctx.mode === 'new_reply' || ctx.mode === 'edit_reply';
@@ -2322,6 +2359,9 @@ import { initializeTheme } from './theme.mjs';
     editorWindow.style.margin = '';
     editorOverlay.hidden = false;
     $('ed-instruction').focus({preventScroll: true});
+    if (ctx.conflictId) queueMicrotask(() => {
+      if (editorCtx === ctx) revealOverlap(ctx.conflictId, ctx);
+    });
   }
 
   function closeEditor() {
@@ -2408,12 +2448,9 @@ import { initializeTheme } from './theme.mjs';
         closeEditor();
         window.getSelection()?.removeAllRanges();
         return saveOptimistically(null, optimistic, './api/comments', 'POST', body, 'posted', error => {
-          const draft = {...context, title, instruction, suggestion};
+          const draft = {...context, title, instruction, suggestion, conflictId: error.commentId, recovered: true};
           if (editorCtx) recoveredDrafts.push(draft);
-          else {
-            openEditor(draft);
-            if (error.commentId) queueMicrotask(() => revealOverlap(error.commentId, draft));
-          }
+          else openEditor(draft);
         });
       } else if (context.mode === 'new_reply') {
         const c = comments.find(item => item.id === context.commentId);

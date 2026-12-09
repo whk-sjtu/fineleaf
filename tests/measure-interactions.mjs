@@ -7,6 +7,31 @@ import { join } from 'node:path';
 import { startServer } from '../src/adapters/node.mjs';
 import { launchChromium } from '../demo/browser.mjs';
 
+async function measureFilter(page, samples) {
+  const results = [];
+  for (let i = 0; i < samples; i++) {
+    await page.locator('#status-filter [data-status=all]').click();
+    results.push(await page.evaluate(async () => {
+      const cards = [...document.querySelectorAll('.comment-card')];
+      await new Promise(requestAnimationFrame);
+      const start = performance.now();
+      document.querySelector('#status-filter [data-status=open]').click();
+      const handler = performance.now() - start;
+      await new Promise(requestAnimationFrame);
+      return {handler, frame: performance.now() - start, reused: cards.filter(card => card.isConnected).length};
+    }));
+  }
+  console.log('Filter', medians(results, ['handler', 'frame', 'reused']));
+  await page.locator('#status-filter [data-status=all]').click();
+}
+
+function medians(rows, keys) {
+  return Object.fromEntries(keys.map(key => {
+    const values = rows.map(row => row[key]).sort((a, b) => a - b);
+    return [key, +values[Math.floor(values.length / 2)].toFixed(2)];
+  }));
+}
+
 const dir = await mkdtemp(join(tmpdir(), 'fineleaf-interactions-'));
 const samples = 9;
 const delay = 180;
@@ -46,6 +71,7 @@ try {
   }, delay);
   await page.goto('http://127.0.0.1:' + server.address().port + '/?lang=en&panes=text,comments');
   await page.locator('.comment-card').first().waitFor();
+  await measureFilter(page, samples);
   const rows = [];
   async function measure(action, button, selector) {
     const result = await page.evaluate(async ({action, button, selector, delay}) => {
@@ -108,14 +134,12 @@ try {
   }
   for (const action of ['Post','Accept','Reply']) {
     const data = rows.filter(row => row.action === action);
-    const median = key => data.map(r => r[key]).sort((a,b) => a-b)[Math.floor(samples/2)];
-    assert.ok(data.every(r => r.bytes > 0));
-    console.log(action, Object.fromEntries(['frame','handler','cards','blocks','server','bytes'].map(k => [k,+median(k).toFixed(2)])),
-      'writes', medianRequests('comments'), 'state reads', medianRequests('state'));
-    function medianRequests(path) {
-      return data.map(r => r.requests.filter(url => url.includes('/api/' + path)).length)
-        .sort((a,b) => a-b)[Math.floor(samples/2)];
+    for (const r of data) {
+      assert.ok(r.bytes > 0);
+      r.writes = r.requests.filter(url => url.includes('/api/comments')).length;
+      r.stateReads = r.requests.filter(url => url.includes('/api/state')).length;
     }
+    console.log(action, medians(data, ['frame', 'handler', 'cards', 'blocks', 'server', 'bytes', 'writes', 'stateReads']));
   }
   console.log('State JSON bytes', await page.evaluate(async () => {
     const token = JSON.parse(localStorage.getItem('fineleaf_auth')).token;

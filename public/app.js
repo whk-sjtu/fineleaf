@@ -1065,6 +1065,8 @@ import { initializeTheme } from './theme.mjs';
     activeCommentId = null;
     replyingCommentId = null;
     replyDrafts.clear();
+    recoveredDrafts.length = 0;
+    closeEditor();
     authGate.hidden = true;
     appEl.hidden = false;
     renderIdentity();
@@ -1316,6 +1318,26 @@ import { initializeTheme } from './theme.mjs';
         toast(error.code || 'ERR_INTERNAL');
       },
     });
+  }
+
+  async function revealOverlap(id, draft) {
+    const generation = syncGeneration;
+    const epoch = stateEpoch;
+    const hash = paperHash;
+    let thread = comments.find(c => c.id === id);
+    if (!thread) {
+      const response = await api('./api/comments/' + encodeURIComponent(id)).catch(() => null);
+      if (!response || generation !== syncGeneration || epoch !== stateEpoch ||
+          hash !== paperHash || response.version < stateVersion || editorCtx !== draft) return;
+      thread = comments.find(c => c.id === id);
+      if (!thread) {
+        thread = normalizeComment(response.comment);
+        refreshThread(thread);
+      }
+    }
+    if (editorCtx !== draft) return;
+    if (!matchesStatusFilter(thread)) setStatusFilter('all');
+    focusComment(id, false);
   }
 
   function publishReply(c, text, suggestion) {
@@ -2388,8 +2410,10 @@ import { initializeTheme } from './theme.mjs';
         return saveOptimistically(null, optimistic, './api/comments', 'POST', body, 'posted', error => {
           const draft = {...context, title, instruction, suggestion};
           if (editorCtx) recoveredDrafts.push(draft);
-          else openEditor(draft);
-          if (error.commentId && cardFor(error.commentId)) focusComment(error.commentId, false);
+          else {
+            openEditor(draft);
+            if (error.commentId) queueMicrotask(() => revealOverlap(error.commentId, draft));
+          }
         });
       } else if (context.mode === 'new_reply') {
         const c = comments.find(item => item.id === context.commentId);

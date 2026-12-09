@@ -69,6 +69,7 @@ async function checkedPage(run, options = {}) {
     colorScheme = 'light',
     invalidPasscode = false,
     renameConflict = false,
+    overlapConflict = false,
     expiredNoneRename = false,
     expectedUnauthorizedPaths = [],
     permissions = [],
@@ -81,11 +82,13 @@ async function checkedPage(run, options = {}) {
   const errors = [];
   let expectedUnauthorized = 0;
   let expectedRenameConflicts = 0;
+  let expectedOverlaps = 0;
   let expectedExpiredRenames = 0;
   const matchedUnauthorizedPaths = [];
   function expectedErrorStatus(url, status) {
     const pathname = new URL(url).pathname;
     if (invalidPasscode && status === 401 && pathname === '/api/auth/login') return 'passcode';
+    if (overlapConflict && status === 409 && pathname === '/api/comments') return 'overlap';
     if (renameConflict && status === 409 && pathname === '/api/auth/me') return 'rename';
     if (expiredNoneRename && status === 401 && pathname === '/api/auth/me') return 'expiredNoneRename';
     if (status === 401 && expectedUnauthorizedPaths.includes(pathname)) return 'expected401:' + pathname;
@@ -112,6 +115,7 @@ async function checkedPage(run, options = {}) {
   page.on('response', response => {
     const kind = expectedErrorStatus(response.url(), response.status());
     if (kind === 'passcode') expectedUnauthorized++;
+    else if (kind === 'overlap') expectedOverlaps++;
     else if (kind === 'rename') expectedRenameConflicts++;
     else if (kind === 'expiredNoneRename') expectedExpiredRenames++;
     else if (kind?.startsWith('expected401:')) matchedUnauthorizedPaths.push(kind.slice('expected401:'.length));
@@ -122,6 +126,7 @@ async function checkedPage(run, options = {}) {
     assert.deepEqual(errors, []);
     assert.equal(expectedUnauthorized, invalidPasscode ? 1 : 0);
     assert.equal(expectedRenameConflicts, renameConflict ? 1 : 0);
+    assert.equal(expectedOverlaps, overlapConflict ? 1 : 0);
     assert.equal(expectedExpiredRenames, expiredNoneRename ? 1 : 0);
     assert.deepEqual(matchedUnauthorizedPaths.slice().sort(), expectedUnauthorizedPaths.slice().sort());
   } catch (error) {
@@ -1610,7 +1615,18 @@ async function checkDelayedThreadWrites() {
       const form = await card.locator('form').elementHandle();
       await page.locator('#status-filter [data-status=open]').click();
       assert.equal(await form.evaluate(node => node.isConnected), true);
-    }, {viewport:{width:1440, height:900}});
+      // A collaborator can claim the selection between opening and submitting the editor.
+      const blockId = 'p-sec-1-2', quote = 'Recurrent models';
+      await postNote(page, `#paper-body [data-block-id="${blockId}"]`, quote, 'My draft', 'Alternative');
+      const remote = await page.request.post(origin + '/api/comments', {headers: {'X-Sync-Key': syncKey},
+        data: {blockId, quote, title: 'Concurrent note', comment: 'Discuss this selection.'}});
+      assert.equal(remote.status(), 201);
+      const {comment} = await remote.json();
+      await page.evaluate(() => window.releaseWrite(true));
+      await visible(page, `.comment-card.is-active[data-comment-id="${comment.id}"]`);
+      assert.equal(await page.locator('#ed-title').inputValue(), 'My draft');
+      await countIs(page, '.comment-card[aria-busy]', 0);
+    }, {viewport:{width:1440, height:900}, overlapConflict:true});
     console.log('PASS delayed writes: provisional post, rollback, retained drafts, duplicate clicks, card and filter identity');
   } finally {
     await new Promise(done => server.close(done));

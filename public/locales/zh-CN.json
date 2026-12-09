@@ -255,5 +255,6 @@
   "ERR_PDF_PAPER_VERSION": "PDF 定位数据对应的是另一个论文版本。",
   "ERR_PDF_NOT_FOUND": "尚未上传 PDF。",
   "ERR_PDF_VERSION": "PDF 已更新，请重新打开。",
+  "saveUnconfirmed": "尚未收到保存确认，正在检查更新…",
   "ERR_NETWORK": "连接失败，请重试。"
 }

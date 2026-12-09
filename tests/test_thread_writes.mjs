@@ -46,14 +46,16 @@ test('a failed view callback releases the lock and requests recovery once', asyn
   for (const phase of ['start', 'commit', 'rollback']) {
     const failure = new Error(phase);
     const errors = [];
+    const rolledBack = [];
     const writes = threadWrites(error => errors.push(error));
     const callbacks = {
-      start() {}, commit() {}, rollback() {},
+      start() {}, commit() {}, rollback(error) { rolledBack.push(error); },
       request: () => phase === 'rollback' ? Promise.reject(Error('offline')) : Promise.resolve({}),
     };
     callbacks[phase] = () => { throw failure; };
     await writes.run('thread', callbacks);
     assert.deepEqual(errors, [failure]);
+    assert.deepEqual(rolledBack, phase === 'start' ? [failure] : []);
     assert.equal(writes.busy, false);
   }
 });

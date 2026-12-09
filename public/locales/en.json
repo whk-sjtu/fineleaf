@@ -255,5 +255,6 @@
   "ERR_PDF_PAPER_VERSION": "The PDF map belongs to a different paper version.",
   "ERR_PDF_NOT_FOUND": "No PDF has been uploaded.",
   "ERR_PDF_VERSION": "The PDF changed. Reopen it to load the latest version.",
+  "saveUnconfirmed": "Save unconfirmed. Checking for updates…",
   "ERR_NETWORK": "Could not connect. Try again."
 }

@@ -1084,6 +1084,7 @@ import { initializeTheme } from './theme.mjs';
     $('sync-error').hidden = true;
     renderPaper();
     initializeAnnotations();
+    rebuildOnPoll = false;
     layout.apply();
     jumpToHashTarget();
     startPolling();
@@ -1179,6 +1180,14 @@ import { initializeTheme } from './theme.mjs';
     return api(path, {method, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000)});
   }
 
+  function reportWriteFailure(error) {
+    if (error.code === 'ERR_NETWORK') {
+      startPolling(0);
+      return toast('saveUnconfirmed');
+    }
+    toast(error.code || 'ERR_INTERNAL');
+  }
+
   function saveThreadChange(id, suffix, method, body, message, onSaved) {
     if (writes.has(id)) return toast('savingNote');
     return writes.run(id, {
@@ -1196,7 +1205,7 @@ import { initializeTheme } from './theme.mjs';
       rollback(error) {
         const card = cardFor(id);
         if (card) setCardBusy(card, false);
-        toast(error.code || 'ERR_INTERNAL');
+        reportWriteFailure(error);
       },
     });
   }
@@ -1353,7 +1362,7 @@ import { initializeTheme } from './theme.mjs';
         onFailure?.(error);
         refreshThread(previous, id);
         if (restoreFocus && comments.some(c => c.id === priorActive)) setActiveComment(priorActive);
-        toast(error.code || 'ERR_INTERNAL');
+        reportWriteFailure(error);
       },
     });
   }

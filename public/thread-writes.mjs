@@ -15,7 +15,16 @@ export function threadWrites(onViewError) {
       owners.set(id, token);
       epoch++;
       try {
-        start();
+        try {
+          start();
+        } catch (error) {
+          // A failed optimistic render can close the editor before sending the draft.
+          if (owners.get(id) === token) {
+            owners.delete(id);
+            rollback(error);
+          }
+          throw error;
+        }
         let response;
         try {
           response = await request();

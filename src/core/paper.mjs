@@ -1,3 +1,4 @@
+import { figureType } from './figure-names.mjs';
 import { projection } from './anchors.mjs';
 
 const safeId = /^[\w.:-]+$/;
@@ -22,7 +23,7 @@ export function plain(html = '') {
   });
 }
 
-export function paperBlocks(paper) {
+export function paperBlocks(paper, {legacyFigures = false} = {}) {
   if (!Array.isArray(paper?.blocks) || !Array.isArray(paper.footnotes ?? []) ||
       !Array.isArray(paper.references ?? [])) throw Error('Invalid paper document');
   if (!['title','authors','affiliation'].every(k => typeof paper[k] === 'string')) throw Error('Invalid paper metadata');
@@ -48,10 +49,10 @@ export function paperBlocks(paper) {
         value = b.items.map(plain).join(''); break;
       case 'equation': value = '$' + b.latex + '$' + (b.number ? ' (' + b.number + ')' : ''); break;
       case 'figure':
-        validateImage(b);
+        validateImage(b, legacyFigures);
         if (b.images !== undefined) {
           if (!Array.isArray(b.images) || !b.images.length) throw Error('Invalid figure images');
-          for (const image of b.images) validateImage(image);
+          for (const image of b.images) validateImage(image, legacyFigures);
         }
         value = 'Fig. ' + b.number + '. ' + plain(b.caption); break;
       case 'table': value = 'TABLE ' + b.number + '. ' + plain(b.caption) + ' ' + plain(b.html) +
@@ -70,8 +71,12 @@ export function paperBlocks(paper) {
   return blocks;
 }
 
-function validateImage(image) {
-  if (typeof image?.src !== 'string' || !/^figures\/[\w.-]+\.(png|jpe?g|webp|svg)$/.test(image.src)) {
+function validateImage(image, legacyFigures) {
+  // Old snapshots could contain hidden or overlong basenames. They remain valid
+  // annotation context, but the figure route and new publications reject them.
+  const legacySrc = legacyFigures && typeof image?.src === 'string' &&
+    /^figures\/[\w.-]+\.(?:png|jpe?g|webp|svg)$/.test(image.src);
+  if (typeof image?.src !== 'string' || !image.src.startsWith('figures/') || (!legacySrc && !figureType(image.src.slice(8)))) {
     throw Error('Invalid figure source');
   }
   for (const dimension of ['width', 'height']) {

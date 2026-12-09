@@ -1,3 +1,5 @@
+import { checkedManifest, publishFigures } from './figures.mjs';
+import { figureNames } from './figure-names.mjs';
 import { describe, locate } from './anchors.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 
@@ -42,9 +44,20 @@ export function checkOverlap(blocks, comment, comments) {
 }
 
 export async function syncPaper(db, state, body, previousPaper, user) {
-  const document = body.paper_data ?? body.paper;
+  const document = {...(body.paper_data ?? body.paper)};
   let blocks;
   try { blocks = paperBlocks(document); } catch (e) { fail('ERR_PAPER', e.message); }
+  if ('basePaperHash' in body && body.basePaperHash !== state.paperHash) {
+    fail('ERR_PAPER_VERSION', 'The published paper changed. Retry push-paper.', 409);
+  }
+  const names = figureNames(document);
+  const previous = previousPaper.figureHashes ?? {};
+  // Older clients publish bare documents. Keep the synced versions of surviving figures.
+  const manifest = checkedManifest(document, body.figureHashes ?? document.figureHashes ??
+    Object.fromEntries(Object.entries(previous).filter(([name]) => names.has(name))));
+  if (Object.keys(manifest).length) document.figureHashes = manifest;
+  else delete document.figureHashes;
+  const figuresChanged = JSON.stringify(previous) !== JSON.stringify(manifest);
   const ids = body.appliedCommentIds ?? [];
   if (!Array.isArray(ids) || !ids.every(validId)) invalid('Invalid appliedCommentIds');
   const applied = new Set(ids);
@@ -56,8 +69,8 @@ export async function syncPaper(db, state, body, previousPaper, user) {
   const serialized = JSON.stringify(document);
   const hash = await sha256(serialized);
   const samePaper = state.paperHash === hash;
-  const previous = paperBlocks(previousPaper);
-  const oldText = new Map(previous.map(b => [b.id,b.text]));
+  const previousBlocks = paperBlocks(previousPaper, {legacyFigures: true});
+  const oldText = new Map(previousBlocks.map(b => [b.id,b.text]));
   const nextById = new Map(blocks.map(block => [block.id, block]));
   const entries = [], archived = [], occupied = new Map();
   const ts = new Date().toISOString(), actor = {type:'user', name:user.username};
@@ -67,7 +80,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
       entries.push({ts, actor, action:'apply_comment', commentId:c.id, title:c.title, subsection:c.subsection});
       continue;
     }
-    if (!c.anchorExact) attach(c, matchHere(previous, c));
+    if (!c.anchorExact) attach(c, matchHere(previousBlocks, c));
     if (samePaper) continue;
     // Trust positional offsets only when the full source span is unchanged.
     const multi = c.endBlockId && c.endBlockId !== c.blockId;
@@ -87,7 +100,7 @@ export async function syncPaper(db, state, body, previousPaper, user) {
     }
     attach(c,found);
   }
-  const statements = [];
+  const statements = figuresChanged ? publishFigures(db, manifest) : [];
   if (!samePaper) {
     statements.push(db.prepare(`INSERT INTO review_paper(id,document,hash,updated_at) VALUES(1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET document=excluded.document,hash=excluded.hash,updated_at=excluded.updated_at`)
@@ -103,7 +116,7 @@ const editable = ['blockId','endBlockId','section','subsection','category','titl
   'anchorStart','anchorEnd','anchorExact','prefix','suffix'];
 export async function syncComments(db, state, body, paper, user) {
   if (!Array.isArray(body.comments)) invalid('Expected comments array');
-  const blocks = paperBlocks(paper), ts = new Date().toISOString(), entries = [];
+  const blocks = paperBlocks(paper, {legacyFigures: true}), ts = new Date().toISOString(), entries = [];
   const seen = new Set();
   const archived = new Set((await db.prepare('SELECT id FROM review_comments WHERE archived=1').all()).results.map(r=>r.id));
   for (const input of body.comments) {

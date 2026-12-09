@@ -1,3 +1,4 @@
+import { figureBodyLimit, serveFigure, stageFigure } from './figures.mjs';
 import { adminUsers, authenticate, login, publicSettings, requireCurrentSchema, settings, shareLinks, updateProfile } from './auth.mjs';
 import { flushRoute } from './flushes.mjs';
 import { InputError, fail, json, readBody, sha256 } from './http.mjs';
@@ -33,6 +34,10 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
     const { method } = request;
     if (!pathname.startsWith('/api/') && pathname !== '/paper_data.json') {
       if (!['GET', 'HEAD'].includes(method)) fail('ERR_METHOD', 'Method not allowed', 405);
+      if (env.DB && pathname.startsWith('/figures/')) {
+        const response = await serveFigure(env.DB, request, decodeURIComponent(pathname.slice(9)));
+        if (response) return response;
+      }
       return await staticAsset(pathname, request, env) ?? new Response('Not found', { status: 404 });
     }
     const db = env.DB;
@@ -78,10 +83,24 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       const body = ['POST', 'PATCH'].includes(method) ? await readBody(request, 8192) : {};
       return json(await adminUsers(db, method, id, body, user));
     }
-    if (method === 'GET' && pathname === '/api/db/export') return json(await exportSnapshot(db));
+    if (method === 'GET' && pathname === '/api/sync/figures') {
+      const [paper, staged] = await db.batch([
+        db.prepare("SELECT hash,document->'$.figureHashes' AS manifest FROM review_paper WHERE id=1"),
+        db.prepare('SELECT hash FROM review_figure_blobs WHERE staged_at >= unixepoch()-86400'),
+      ]);
+      const row = paper.results[0];
+      return json({paperHash: row?.hash ?? null, figures: JSON.parse(row?.manifest ?? '{}'),
+        staged: staged.results.map(blob => blob.hash)});
+    }
+    if (method === 'POST' && pathname === '/api/sync/figures') {
+      await stageFigure(db, await readBody(request, figureBodyLimit));
+      return json({ok: true});
+    }
+    const figureMode = new URL(request.url).searchParams.get('figures');
+    if (method === 'GET' && pathname === '/api/db/export') return json(await exportSnapshot(db, {includeFigures: figureMode !== 'manifest'}));
     if (method === 'POST' && pathname === '/api/db/import') {
       const body = await readBody(request, 32 * 1024 * 1024);
-      return json({ ok: true, ...await importSnapshot(db, body.snapshot ?? body) });
+      return json({ ok: true, ...await importSnapshot(db, body.snapshot ?? body, {stagedFigures: figureMode === 'staged'}) });
     }
     if (['GET', 'HEAD'].includes(method) && ['/api/pdf', '/api/pdf/map'].includes(pathname)) {
       return servePdf(db, request, pathname.endsWith('/map'));
@@ -137,7 +156,7 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
           if (creating) Object.assign(state, {version: context.version, epoch: context.epoch});
           else if (context.version !== state.version || context.epoch !== state.epoch) continue;
           const paper = context.document ? JSON.parse(context.document) : emptyPaper;
-          checkOverlap(paperBlocks(paper), item, context.anchors);
+          checkOverlap(paperBlocks(paper, {legacyFigures: true}), item, context.anchors);
         }
       }
       const writes = [...changeRows(db, before, state.comments), ...result.statements];

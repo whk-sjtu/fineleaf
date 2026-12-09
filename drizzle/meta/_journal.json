@@ -1,5 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "entries": [{ "idx": 0, "version": "6", "when": 1796572800000, "tag": "0000_init", "breakpoints": false }]
+  "entries": [
+    { "idx": 0, "version": "6", "when": 1796572800000, "tag": "0000_init", "breakpoints": false },
+    { "idx": 1, "version": "6", "when": 1796803200000, "tag": "0001_figures", "breakpoints": false }
+  ]
 }

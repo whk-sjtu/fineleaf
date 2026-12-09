@@ -1589,7 +1589,9 @@ import { initializeTheme } from './theme.mjs';
         const renderImage = image => {
           const width = image.width ? ` width="${image.width}"` : '';
           const height = image.height ? ` height="${image.height}"` : '';
-          return `<img src="./${escapeHtml(image.src)}" alt="${escapeHtml(t('figureAlt', {number:b.number}))}"${width}${height} loading="lazy" />`;
+          const hash = paperData.figureHashes?.[image.src.slice('figures/'.length)];
+          const src = './' + image.src + (hash ? '?v=' + encodeURIComponent(hash) : '');
+          return `<img src="${escapeHtml(src)}" alt="${escapeHtml(t('figureAlt', {number:b.number}))}"${width}${height} loading="lazy" />`;
         };
         const images = b.images?.length ? b.images : [b];
         const sideBySide = images.every(image => image.width && image.width <= image.height) ||

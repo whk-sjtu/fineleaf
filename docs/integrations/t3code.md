@@ -25,10 +25,12 @@ Add a project script matching [`integrations/t3code/t3.json.example`](../../inte
 {
   "scripts": [
     {
+      "id": "fineleaf",
       "name": "Fineleaf",
       "command": "npm start",
       "icon": "play",
       "runOnWorktreeCreate": false,
+      "async": true,
       "previewUrl": "http://127.0.0.1:3456",
       "autoOpenPreview": true
     }
@@ -56,3 +58,9 @@ python3 src/cli/fineleaf.py push-pdf /abs/path/to/paper/main.pdf
 
 - **Manual sync**: Leave comments and accept suggestions in the right-hand Preview pane, then ask your agent in the left-hand thread to run `python3 src/cli/fineleaf.py pull`, apply accepted edits to `.tex`, recompile, and push updates via `push-paper --apply <ids>` + `push-pdf`.
 - **Owner-triggered Flush**: Run `python3 src/cli/fineleaf.py watch` in a terminal tab so clicking **Flush** in the Notes header dispatches your queued review batch automatically. See [docs/workflow.md](../workflow.md#owner-triggered-sync).
+
+---
+
+## Troubleshooting
+
+- **Remote / root Linux containers**: If T3 Code's server runs as `root`, Chromium's sandbox may block the built-in preview browser from starting. Run T3 Code as a non-root user, or restart the T3 server with `T3CODE_SERVER_BROWSER_SANDBOX=0` (for example, `T3CODE_SERVER_BROWSER_SANDBOX=0 t3 serve`), or open `http://127.0.0.1:3456` in your desktop browser via SSH port forwarding.

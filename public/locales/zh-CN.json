@@ -89,6 +89,7 @@
   "collaboratorWithRole": "{name}（{role}）",
   "closeToc": "关闭目录",
   "closeNotes": "关闭批注",
+  "savingNote": "保存中…",
   "firstPending": "首条待处理",
   "nextPending": "下条待处理",
   "noPending": "没有待你处理的批注",

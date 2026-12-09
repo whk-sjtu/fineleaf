@@ -1552,6 +1552,71 @@ async function postNote(page, selector, phrase, title, suggestion) {
   return card;
 }
 
+async function checkDelayedThreadWrites() {
+  const server = await live('none');
+  try {
+    const origin = address(server);
+    await upload(origin);
+    await checkedPage(async page => {
+      await page.addInitScript(() => {
+        const transport = window.fetch;
+        window.writesObserved = 0;
+        window.fetch = async (...args) => {
+          if (String(args[0]).includes('api/comments') && args[1]?.method) {
+            window.writesObserved++;
+            if (window.holdWrite) {
+              const success = await new Promise(resolve => { window.releaseWrite = resolve; });
+              if (!success) throw Error('offline');
+            }
+          }
+          return transport(...args);
+        };
+      });
+      await page.goto(origin + '/?lang=en&panes=text,comments');
+      await visible(page, plainBlock);
+      await page.evaluate(() => { window.holdWrite = true; });
+      const card = await postNote(page, plainBlock, plainPhrase, 'Draft title', 'Use $x^2$.');
+      assert.equal(await card.getAttribute('aria-busy'), 'true');
+      assert.equal(await card.locator('[data-accept-source]').isDisabled(), true);
+      await page.evaluate(() => document.querySelector('#editor-form').requestSubmit());
+      assert.equal(await page.evaluate(() => window.writesObserved), 1);
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, '#editor-overlay');
+      assert.equal(await page.locator('#ed-suggestion').inputValue(), 'Use $x^2$.');
+      assert.equal(await page.locator('#ed-title').inputValue(), 'Draft title');
+      await countIs(page, '.comment-card, .ann-mark', 0);
+      await page.evaluate(() => { window.holdWrite = false; });
+      await page.locator('#editor-submit').click();
+      await visible(page, '.comment-card:not([aria-busy])');
+      const original = await card.elementHandle();
+      await page.evaluate(() => { window.holdWrite = true; });
+      await card.locator('[data-accept-source]').click();
+      await visible(page, '.ann-accepted');
+      assert.equal(await original.evaluate(node => node.isConnected && node.matches('.is-accepted[aria-busy]')), true);
+      await card.locator('[data-accept-source]').evaluate(button => button.click());
+      assert.equal(await page.evaluate(() => window.writesObserved), 3);
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, '.ann-mark');
+      await countIs(page, '.ann-accepted, .is-accepted, .comment-card[aria-busy]', 0);
+      assert.equal(await original.evaluate(node => node.isConnected), true);
+      await card.locator('[data-act-reply]').click();
+      await card.locator('textarea[name=text]').fill('Keep my reply');
+      await card.locator('form button[type=submit]').click();
+      await visible(page, '.comment-card[aria-busy] .reply-item');
+      await page.evaluate(() => window.releaseWrite(false));
+      await visible(page, 'form[data-reply-form]');
+      assert.equal(await card.locator('textarea[name=text]').inputValue(), 'Keep my reply');
+      await countIs(page, '.reply-item', 0);
+      const form = await card.locator('form').elementHandle();
+      await page.locator('#status-filter [data-status=open]').click();
+      assert.equal(await form.evaluate(node => node.isConnected), true);
+    }, {viewport:{width:1440, height:900}});
+    console.log('PASS delayed writes: provisional post, rollback, retained drafts, duplicate clicks, card and filter identity');
+  } finally {
+    await new Promise(done => server.close(done));
+  }
+}
+
 async function checkMultiBlockPreviews() {
   const fixture = {
     title: 'Block selection fixture', authors: 'Example Author', affiliation: '',
@@ -1893,6 +1958,7 @@ try {
     assert.ok(reply.suggestion);
   }
 
+  await checkDelayedThreadWrites();
   await checkMultiBlockPreviews();
 
   const none = await live('none', {FINELEAF_DEFAULT_LANG:'zh-CN'});
@@ -2225,6 +2291,9 @@ try {
       const delivered = page.waitForResponse(shareRoute);
       try {
         assert.equal(await ready.promise, 200);
+        await visible(page, '#share-links-dialog');
+        await textIs(page, '#share-links-hint', 'Loading…');
+        await page.locator('#share-links-close').click();
         await openUserMenu(page);
         await page.locator('#btn-logout').click();
         await visible(page, '#auth-gate');
@@ -3256,6 +3325,7 @@ try {
         assert.equal(await r1Card.locator('[data-act-edit]').count(), 1);
         assert.equal(await r1Card.locator('[data-act-delete]').count(), 1);
 
+        await countIs(tab2, '.comment-card[aria-busy]', 0);
         const sharedDemoState = await readDemoState(tab2);
         assert.equal('username' in sharedDemoState, false);
         assert.equal('role' in sharedDemoState, false);
@@ -3295,6 +3365,8 @@ try {
         assert.equal(await r2Card.locator('[data-act-edit]').count(), 1);
         assert.equal(await r2Card.locator('[data-act-delete]').count(), 1);
 
+        // The new card is visible before its shared demo state has committed.
+        await countIs(tab2, '.comment-card[aria-busy]', 0);
         const demoCheck = await tab2.evaluate(async key => {
           const state = JSON.parse(localStorage.getItem(key));
           const c1 = state.comments.find(c => c.title === 'Reviewer one note');

@@ -89,6 +89,7 @@
   "collaboratorWithRole": "{name} ({role})",
   "closeToc": "Close table of contents",
   "closeNotes": "Close notes",
+  "savingNote": "Saving…",
   "firstPending": "First pending",
   "nextPending": "Next pending",
   "noPending": "No notes pending your review",

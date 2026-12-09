@@ -1,0 +1,39 @@
+// Each in-flight write owns its thread until confirmation or rollback. A reset
+// invalidates old callbacks even if another session is saving the same ID.
+export function threadWrites() {
+  const owners = new Map();
+  let epoch = 0;
+  return {
+    get epoch() { return epoch; },
+    get busy() { return owners.size > 0; },
+    has: id => owners.has(id),
+    invalidate() { epoch++; },
+    reset() { owners.clear(); epoch++; },
+    async run(id, {start, request, commit, rollback}) {
+      if (owners.has(id)) return;
+      const token = Symbol();
+      owners.set(id, token);
+      epoch++;
+      try {
+        start();
+        let response;
+        try {
+          response = await request();
+        } catch (error) {
+          if (owners.get(id) === token) {
+            owners.delete(id);
+            rollback(error);
+          }
+          return;
+        }
+        if (owners.get(id) === token) {
+          owners.delete(id);
+          commit(response);
+        }
+      } finally {
+        if (owners.get(id) === token) owners.delete(id);
+        epoch++;
+      }
+    },
+  };
+}

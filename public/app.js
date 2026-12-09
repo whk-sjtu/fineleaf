@@ -1,13 +1,16 @@
+import { copyText, setWorking } from './interaction-feedback.mjs';
+import { createThreadCard, formatTime, patchThreadCard, setCardBusy } from './thread-card.mjs';
+import { threadWrites } from './thread-writes.mjs';
 import { overlayScrollbar } from './scrollbars.mjs';
 import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
 import { domProjection, domRange, locate, selectionAnchor, selectionAnchorSpan } from './anchors.mjs';
-import { hasBlockLatex, renderLatexPreview } from './latex-preview.mjs';
+import { escapeHtml, hasBlockLatex, renderLatexPreview } from './latex-preview.mjs';
 import { paperNavigation } from './paper-links.mjs';
-import { applyHumanAvatar, buildAuthorMarkup } from './avatars.mjs';
+import { applyHumanAvatar } from './avatars.mjs';
 import { createMenu } from './menu.mjs';
-import { canDeleteEntry, canEditEntry, canManageWorkspace, canResolveThreads, parseShareFragment } from './core/roles.mjs';
-import { applyTranslations, bindTranslation, currentLanguage, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
+import { canManageWorkspace, parseShareFragment } from './core/roles.mjs';
+import { applyTranslations, bindTranslation, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 import { initializeTheme } from './theme.mjs';
 (() => {
   'use strict';
@@ -38,11 +41,12 @@ import { initializeTheme } from './theme.mjs';
   const resolvedAnchors = new WeakMap();
   let pendingSelection = null;
   let editorCtx = null;
+  const recoveredDrafts = [];
   let pollTimer;
-  let stateVersion;
+  let stateVersion, stateEpoch;
   let syncGeneration = 0;
-  let mutationEpoch = 0;
-  const pendingThreads = new Set();
+  const writes = threadWrites();
+  const updateCard = new WeakMap();
 
   // Performance caches: pre-rendered KaTeX HTML per paragraph & unsaved reply drafts
   const baseBlockHtml = new Map();
@@ -202,11 +206,13 @@ import { initializeTheme } from './theme.mjs';
   function showAuthGate(code = '') {
     viewer.clear();
     navigation.close();
+    recoveredDrafts.length = 0;
     closeEditor();
     historyDrawer.hidden = true;
     lightbox.hidden = true;
     userMenu.close({ restoreFocus: false });
     selectionBtn.hidden = true;
+    writes.reset();
     syncGeneration++;
     clearTimeout(pollTimer);
     appEl.hidden = true;
@@ -293,7 +299,7 @@ import { initializeTheme } from './theme.mjs';
       if (!field.disabled) body[key === 'invite-code' ? 'inviteCode' : key] = field.value;
     }
     showAuthError();
-    $('auth-submit').disabled = true;
+    setWorking($('auth-submit'), true);
     try {
       await signIn(authTab, body);
       authForm.reset();
@@ -302,7 +308,7 @@ import { initializeTheme } from './theme.mjs';
     } catch (error) {
       showAuthGate(error.code || 'ERR_INTERNAL');
     } finally {
-      $('auth-submit').disabled = false;
+      setWorking($('auth-submit'), false);
     }
   });
 
@@ -373,6 +379,7 @@ import { initializeTheme } from './theme.mjs';
   let shareGeneration = 0;
 
   function clearShareDialog() {
+    setWorking($('btn-share-links'), false);
     shareList.replaceChildren();
     shareHint.hidden = true;
     delete shareHint.dataset.i18n;
@@ -396,7 +403,11 @@ import { initializeTheme } from './theme.mjs';
     const button = event.currentTarget;
     const session = auth;
     const generation = ++shareGeneration;
-    button.disabled = true;
+    clearShareDialog();
+    setWorking(button, true);
+    bindTranslation(shareHint, '', 'loading');
+    shareHint.hidden = false;
+    showMenuDialog(shareDialog);
     try {
       const { links } = await api('./api/admin/share-links');
       if (auth !== session || generation !== shareGeneration) return;
@@ -418,22 +429,15 @@ import { initializeTheme } from './theme.mjs';
         copy.className = 'btn-ghost btn-sm';
         bindTranslation(copy, '', 'copyLink');
         bindTranslation(copy, 'aria-label', 'copyRoleLink', { role: { key: role } });
-        copy.addEventListener('click', async () => {
-          try {
-            await navigator.clipboard.writeText(location.origin + location.pathname + fragment);
-            toast('shareLinkCopied');
-          } catch {
-            toast('clipboardFailed');
-          }
-        });
+        copy.addEventListener('click', () =>
+          copyText(copy, location.origin + location.pathname + fragment, toast, 'shareLinkCopied'));
         row.append(label, copy);
         shareList.append(row);
       }
-      showMenuDialog(shareDialog);
     } catch (error) {
-      if (auth === session && generation === shareGeneration) toast(error.code || 'ERR_INTERNAL');
+      if (auth === session && generation === shareGeneration) bindTranslation(shareHint, '', error.code || 'ERR_INTERNAL');
     } finally {
-      button.disabled = false;
+      if (generation === shareGeneration) setWorking(button, false);
     }
   });
 
@@ -547,7 +551,8 @@ import { initializeTheme } from './theme.mjs';
     $('flush-submit').hidden = !!status;
     $('flush-cancel').hidden = status !== 'queued';
     $('flush-actions').hidden = status === 'running';
-    for (const id of ['flush-submit', 'flush-cancel', 'flush-note']) $(id).disabled = !!flushRequest;
+    for (const id of ['flush-submit', 'flush-cancel']) setWorking($(id), !!flushRequest);
+    $('flush-note').disabled = !!flushRequest;
     positionFlushPopover();
   }
 
@@ -637,7 +642,7 @@ import { initializeTheme } from './theme.mjs';
   function clearNameDialogState() {
     nameGeneration++;
     $('name-input').value = '';
-    nameSave.disabled = false;
+    setWorking(nameSave, false);
     showNameError('');
   }
 
@@ -653,7 +658,7 @@ import { initializeTheme } from './theme.mjs';
   $('btn-edit-name').addEventListener('click', () => {
     const input = $('name-input');
     showNameError('');
-    nameSave.disabled = false;
+    setWorking(nameSave, false);
     input.minLength = config?.authMode === 'accounts' ? 2 : 1;
     input.value = auth.currentUser;
     showMenuDialog(nameDialog);
@@ -667,7 +672,7 @@ import { initializeTheme } from './theme.mjs';
     const gen = nameGeneration;
     const seq = ++nameRequestSeq;
     const sessionId = authSessionId;
-    nameSave.disabled = true;
+    setWorking(nameSave, true);
     showNameError('');
     try {
       const res = await api('./api/auth/me', {
@@ -675,19 +680,20 @@ import { initializeTheme } from './theme.mjs';
         body: JSON.stringify({ username: $('name-input').value }),
       });
       if (!auth || authSessionId !== sessionId || seq !== nameRequestSeq) return;
-      mutationEpoch++;
+      writes.invalidate();
       saveAuth(res);
       renderIdentity();
       updatePendingButtons();
       if (gen === nameGeneration && nameDialog.open) nameDialog.close();
-      const state = await api('./api/state').catch(() => null);
+      const state = await api('./api/state', {headers: stateEpoch ?
+        {'X-Fineleaf-Known-State': stateEpoch + ':' + stateVersion} : {}}).catch(() => null);
       if (state && auth && authSessionId === sessionId && seq === nameRequestSeq) renderPresence(state.onlineUsers);
     } catch (error) {
       if (auth && authSessionId === sessionId && seq === nameRequestSeq && gen === nameGeneration && nameDialog.open) {
         showNameError(error.code || 'ERR_INTERNAL');
       }
     } finally {
-      if (gen === nameGeneration) nameSave.disabled = false;
+      if (gen === nameGeneration) setWorking(nameSave, false);
     }
   });
 
@@ -696,6 +702,7 @@ import { initializeTheme } from './theme.mjs';
   const usersSummary = $('users-summary');
   const usersList = $('users-list');
   const usersAddForm = $('users-add-form');
+  const userWrites = threadWrites();
   let usersGeneration = 0;
   let usersData = [];
   let usersRowPanel = null;
@@ -708,11 +715,12 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function clearUsersDialogState() {
+    userWrites.reset();
     usersData = [];
     usersRowPanel = null;
     usersAddForm.reset();
     $('users-new-role').value = 'reviewer';
-    $('users-add-submit').disabled = false;
+    setWorking($('users-add-submit'), false);
     for (const input of usersDialog.querySelectorAll('input[type="password"]')) input.value = '';
     usersList.replaceChildren();
     showUsersError();
@@ -731,86 +739,68 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function toggleRowPanel(id, mode) {
+    const previous = usersRowPanel?.id;
     usersRowPanel = usersRowPanel?.id === id && usersRowPanel.mode === mode ? null : { id, mode };
     showUsersError();
-    renderUsersList();
+    for (const key of new Set([previous, id])) refreshUserRow(key);
     if (usersRowPanel?.mode === 'password') {
       usersList.querySelector(`.user-row[data-user-id="${CSS.escape(id)}"] input[type="password"]`)?.focus();
     }
   }
 
-  async function patchUser(user, payload, toastKey, control) {
-    const session = auth;
-    const generation = usersGeneration;
-    showUsersError();
-    if (control) control.disabled = true;
-    try {
-      const result = await api(`./api/admin/users/${encodeURIComponent(user.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      if (auth !== session) return;
-      if (payload.password !== undefined && user.id === session.currentActorId) {
-        signOut('passwordUpdatedSignIn');
-        return;
-      }
-      if (generation !== usersGeneration || !usersDialog.open) return;
-      if (result.user) {
-        usersData = usersData.map(item => (item.id === result.user.id ? result.user : item));
-      }
-      usersRowPanel = null;
-      renderUsersList();
-      toast(toastKey);
-    } catch (error) {
-      if (auth === session && generation === usersGeneration && usersDialog.open) {
-        showUsersError(error.code || 'ERR_INTERNAL');
-        renderUsersList();
-      }
-    } finally {
-      if (control && auth === session && generation === usersGeneration) control.disabled = false;
+  function refreshUserRow(id) {
+    if (!id) return;
+    const row = usersList.querySelector(`.user-row[data-user-id="${CSS.escape(id)}"]`);
+    const user = usersData.find(item => item.id === id);
+    if (!user) row?.remove();
+    else if (row) row.replaceWith(buildUserRow(user));
+    else {
+      usersList.querySelector('.empty-notes')?.remove();
+      usersList.append(buildUserRow(user));
     }
   }
 
-  async function transferOwnership(user, control) {
-    const session = auth;
-    const generation = usersGeneration;
-    showUsersError();
-    if (control) control.disabled = true;
-    try {
-      await api(`./api/admin/users/${encodeURIComponent(user.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ transferOwner: true }),
-      });
-      if (auth !== session) return;
-      signOut('ownerTransferredSignIn');
-    } catch (error) {
-      if (auth === session && generation === usersGeneration && usersDialog.open) {
-        showUsersError(error.code || 'ERR_INTERNAL');
-      }
-    } finally {
-      if (control && auth === session && generation === usersGeneration) control.disabled = false;
-    }
+  function setRowBusy(row, busy) {
+    row.toggleAttribute('data-saving', busy);
+    for (const el of row.querySelectorAll('button,input,select')) el.disabled = busy;
   }
 
-  async function deleteUser(user, control) {
-    const session = auth;
-    const generation = usersGeneration;
-    showUsersError();
-    if (control) control.disabled = true;
-    try {
-      await api(`./api/admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
-      if (auth !== session || generation !== usersGeneration || !usersDialog.open) return;
-      usersData = usersData.filter(item => item.id !== user.id);
-      usersRowPanel = null;
-      renderUsersList();
-      toast('accountDeleted');
-    } catch (error) {
-      if (auth === session && generation === usersGeneration && usersDialog.open) {
+  function changeUser(user, method, payload, message, control) {
+    const sessionId = authSessionId;
+    const deleting = method === 'DELETE';
+    return userWrites.run(user.id, {
+      start() {
+        showUsersError();
+        setRowBusy(control.closest('.user-row'), true);
+        setWorking(control, true);
+      },
+      request: async () => {
+        const result = await api(`./api/admin/users/${encodeURIComponent(user.id)}`, {method, body: JSON.stringify(payload)});
+        // These operations invalidate the current login even after the dialog closes.
+        if (auth && authSessionId === sessionId) {
+          if (payload?.transferOwner) signOut('ownerTransferredSignIn');
+          else if (payload?.password && user.id === auth.currentActorId) signOut('passwordUpdatedSignIn');
+        }
+        return result;
+      },
+      commit(result) {
+        if (deleting) usersData = usersData.filter(item => item.id !== user.id);
+        else if (result.user) usersData = usersData.map(item => item.id === user.id ? result.user : item);
+        if (usersRowPanel?.id === user.id) usersRowPanel = null;
+        refreshUserRow(user.id);
+        toast(message);
+      },
+      rollback(error) {
+        const row = usersList.querySelector(`.user-row[data-user-id="${CSS.escape(user.id)}"]`);
+        if (row) {
+          setRowBusy(row, false);
+          setWorking(control, false);
+          const select = row.querySelector('select');
+          if (select) select.value = user.role;
+        }
         showUsersError(error.code || 'ERR_INTERNAL');
-      }
-    } finally {
-      if (control && auth === session && generation === usersGeneration) control.disabled = false;
-    }
+      },
+    });
   }
 
   function buildUserRow(user) {
@@ -883,12 +873,12 @@ import { initializeTheme } from './theme.mjs';
       }
       roleSelect.value = user.role;
       roleSelect.addEventListener('change', () => {
-        if (roleSelect.value !== user.role) patchUser(user, { role: roleSelect.value }, 'accountRoleUpdated', roleSelect);
+        if (roleSelect.value !== user.role) changeUser(user, 'PATCH', { role: roleSelect.value }, 'accountRoleUpdated', roleSelect);
       });
       controls.append(
         roleSelect,
         mkBtn('resetPassword', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'password')),
-        mkBtn('revokeSessions', 'btn-ghost btn-xs', btn => patchUser(user, { revoke: true }, 'sessionsRevoked', btn)),
+        mkBtn('revokeSessions', 'btn-ghost btn-xs', btn => changeUser(user, 'PATCH', { revoke: true }, 'sessionsRevoked', btn)),
         mkBtn('makeOwner', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'transfer')),
         mkBtn('delete', 'btn-ghost btn-xs btn-danger-ghost', () => toggleRowPanel(user.id, 'delete')),
       );
@@ -916,7 +906,7 @@ import { initializeTheme } from './theme.mjs';
         const cancel = mkBtn('cancel', 'btn-ghost btn-xs', () => toggleRowPanel(user.id, 'password'));
         form.addEventListener('submit', event => {
           event.preventDefault();
-          patchUser(user, { password: input.value }, 'passwordReset', submit);
+          changeUser(user, 'PATCH', { password: input.value }, 'passwordReset', submit);
         });
         form.append(input, submit, cancel);
         row.append(form);
@@ -933,7 +923,7 @@ import { initializeTheme } from './theme.mjs';
         const confirm = mkBtn(
           isDelete ? 'confirmDeleteBtn' : 'confirmTransferBtn',
           isDelete ? 'btn-danger btn-xs' : 'btn-primary btn-xs',
-          btn => (isDelete ? deleteUser(user, btn) : transferOwnership(user, btn)),
+          btn => (isDelete ? changeUser(user, 'DELETE', undefined, 'accountDeleted', btn) : changeUser(user, 'PATCH', {transferOwner: true}, 'ownerTransferredSignIn', btn)),
         );
         actions.append(cancel, confirm);
         panel.append(text, actions);
@@ -941,6 +931,7 @@ import { initializeTheme } from './theme.mjs';
       }
     }
 
+    if (userWrites.has(user.id)) setRowBusy(row, true);
     return row;
   }
 
@@ -1000,7 +991,7 @@ import { initializeTheme } from './theme.mjs';
     const password = $('users-new-password').value;
     const role = $('users-new-role').value;
     showUsersError();
-    submit.disabled = true;
+    setWorking(submit, true);
     try {
       const result = await api('./api/admin/users', {
         method: 'POST',
@@ -1012,15 +1003,14 @@ import { initializeTheme } from './theme.mjs';
       }
       usersAddForm.reset();
       $('users-new-role').value = 'reviewer';
-      usersRowPanel = null;
-      renderUsersList();
+      if (result.user) refreshUserRow(result.user.id);
       toast('accountCreated');
     } catch (error) {
       if (auth === session && generation === usersGeneration && usersDialog.open) {
         showUsersError(error.code || 'ERR_INTERNAL');
       }
     } finally {
-      if (auth === session && generation === usersGeneration) submit.disabled = false;
+      if (auth === session && generation === usersGeneration) setWorking(submit, false);
     }
   });
 
@@ -1069,6 +1059,7 @@ import { initializeTheme } from './theme.mjs';
     paperData = paper.document;
     paperHash = paper.hash;
     stateVersion = state.version;
+    stateEpoch = state.epoch;
     comments = normalizeComments(state.comments);
     syncFlushState(state);
     activeCommentId = null;
@@ -1128,12 +1119,13 @@ import { initializeTheme } from './theme.mjs';
   async function pollState(generation) {
     if (generation !== syncGeneration || !auth) return;
     try {
-      if (document.visibilityState !== 'visible' || pendingThreads.size) return;
+      if (document.visibilityState !== 'visible' || writes.busy) return;
       viewer.refresh();
-      const epoch = mutationEpoch;
+      const epoch = writes.epoch;
       const flushRevision = flushEpoch;
-      const state = await api('./api/state');
-      if (generation !== syncGeneration || epoch !== mutationEpoch) return;
+      const state = await api('./api/state', {headers: stateEpoch ?
+        {'X-Fineleaf-Known-State': stateEpoch + ':' + stateVersion} : {}});
+      if (generation !== syncGeneration || epoch !== writes.epoch) return;
       if (syncIdentity(state)) {
         renderIdentity();
         renderCommentsList();
@@ -1142,17 +1134,19 @@ import { initializeTheme } from './theme.mjs';
       renderPresence(state.onlineUsers);
       if (!flushRequest && flushRevision === flushEpoch) syncFlushState(state);
       if ((state.paperHash || 'seed') !== paperHash) {
-        const paper = await api('./api/paper');
-        if (generation !== syncGeneration || epoch !== mutationEpoch) return;
+        const [paper, full] = await Promise.all([api('./api/paper'), state.comments ? state : api('./api/state')]);
+        if (generation !== syncGeneration || epoch !== writes.epoch) return;
         paperData = paper.document;
         paperHash = paper.hash;
-        comments = normalizeComments(state.comments);
-        stateVersion = state.version;
+        comments = normalizeComments(full.comments);
+        stateVersion = full.version;
+        stateEpoch = full.epoch;
         renderPaper();
         initializeAnnotations();
-      } else if (state.version > stateVersion || (demo && state.version !== stateVersion)) {
+      } else if (state.comments && (state.version !== stateVersion || state.epoch !== stateEpoch)) {
         reconcileComments(state.comments);
         stateVersion = state.version;
+        stateEpoch = state.epoch;
       }
       $('sync-error').hidden = true;
     } catch {
@@ -1164,11 +1158,25 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function applyLocalUpdate(updatedComment, newVersion, deletedId = null) {
-    mutationEpoch++;
-    if (newVersion < stateVersion) return;
-    if (newVersion === stateVersion + 1) stateVersion = newVersion;
-    refreshThread(updatedComment && normalizeComment(updatedComment), deletedId);
+  function saveThreadChange(id, suffix, method, body, message, onSaved) {
+    return writes.run(id, {
+      start() {
+        const card = cardFor(id);
+        if (card) setCardBusy(card, true);
+      },
+      request: () => api('./api/comments/' + encodeURIComponent(id) + suffix, {method, body: JSON.stringify(body)}),
+      commit(response) {
+        if (response.version === stateVersion + 1) stateVersion = response.version;
+        refreshThread(response.comment && normalizeComment(response.comment), id);
+        onSaved?.();
+        toast(message);
+      },
+      rollback(error) {
+        const card = cardFor(id);
+        if (card) setCardBusy(card, false);
+        toast(error.code || 'ERR_INTERNAL');
+      },
+    });
   }
 
   function reconcileComments(list) {
@@ -1230,27 +1238,40 @@ import { initializeTheme } from './theme.mjs';
   const anchorFields = ['blockId', 'endBlockId', 'anchorStatus', 'anchorExact', 'anchorOffset', 'prefix',
     'suffix', 'anchorStart', 'anchorEnd', 'quote'];
 
-  function refreshThread(next, deletedId) {
-    const id = next?.id ?? deletedId;
+  function refreshThread(next, previousId = next?.id) {
+    const id = previousId;
     const index = comments.findIndex(c => c.id === id);
     const previous = comments[index];
     if (!next && !previous) return;
     const moved = !previous || !next || anchorFields.some(key => previous[key] !== next[key]);
+    const renamed = next && next.id !== id;
+    if (renamed && activeCommentId === id) activeCommentId = next.id;
     if (!next) comments.splice(index, 1);
     else if (previous) comments[index] = next;
     else comments.push(next);
     if (moved || previous.status !== next.status ||
         getActiveAcceptedInfo(previous)?.text !== getActiveAcceptedInfo(next)?.text) {
       reanchorBlocks([...commentBlockIds(previous), ...commentBlockIds(next)]);
-    } else if (resolvedOffsets.has(previous)) {
-      resolvedOffsets.set(next, resolvedOffsets.get(previous));
+    } else {
+      if (resolvedOffsets.has(previous)) resolvedOffsets.set(next, resolvedOffsets.get(previous));
+      if (resolvedAnchors.has(previous)) resolvedAnchors.set(next, resolvedAnchors.get(previous));
+      if (renamed) {
+        // An open provisional thread only owns highlights in its selected blocks.
+        for (const root of [...commentBlockIds(next).map(key => baseBlockHtml.get(key)?.element), $('paper-popover')]) {
+          if (root?.dataset.commentId === id) root.dataset.commentId = next.id;
+          for (const mark of root?.querySelectorAll(`[data-comment-id="${CSS.escape(id)}"]`) || []) {
+            mark.dataset.commentId = next.id;
+          }
+        }
+      }
     }
 
     if (replyingCommentId === id) saveReplyDraft();
     const oldCard = cardFor(id);
     if (!next || !matchesStatusFilter(next)) oldCard?.remove();
-    else if (oldCard && !moved) oldCard.replaceWith(buildCommentCard(next));
-    else {
+    else if (oldCard && !moved) {
+      if (!updateCard.get(oldCard)(next)) oldCard.replaceWith(buildCommentCard(next));
+    } else {
       oldCard?.remove();
       marginCanvas.querySelector('.empty-notes')?.remove();
       const position = commentsInPaperOrder(matchesStatusFilter).indexOf(next);
@@ -1268,39 +1289,37 @@ import { initializeTheme } from './theme.mjs';
     }
     if (!marginCanvas.querySelector('.comment-card')) renderCommentsList();
     updatePendingButtons();
-    if (!historyDrawer.hidden) renderDrawerAccepted();
+    if (!historyDrawer.hidden && !$('drawer-accepted-pane').hidden &&
+        (previous?.status === 'accepted' || next?.status === 'accepted')) renderDrawerAccepted();
   }
 
-  async function saveOptimistically(previous, next, path, method, body, message, onFailure) {
-    if (pendingThreads.has(previous.id)) return;
-    const generation = syncGeneration;
-    pendingThreads.add(previous.id);
-    mutationEpoch++;
-    setActiveComment(previous.id);
-    refreshThread(next);
-    let response, failure;
-    try {
-      response = await api(path, {method, body: JSON.stringify(body)});
-    } catch (err) {
-      failure = err;
-    } finally {
-      pendingThreads.delete(previous.id);
-      mutationEpoch++;
-    }
-    if (generation !== syncGeneration) return;
-    if (failure) {
-      onFailure?.();
-      refreshThread(previous);
-      toast(failure.code || 'ERR_INTERNAL');
-      return;
-    }
-    if (response.version === stateVersion + 1) stateVersion = response.version;
-    refreshThread(normalizeComment(response.comment));
-    toast(message);
+  function saveOptimistically(previous, next, path, method, body, message, onFailure) {
+    const id = next.id;
+    const priorActive = activeCommentId;
+    return writes.run(id, {
+      start() {
+        setActiveComment(id);
+        refreshThread(next);
+        if (!cardFor(id)) toast('savingNote');
+      },
+      request: () => api(path, {method, body: JSON.stringify(body)}),
+      commit(response) {
+        if (response.version === stateVersion + 1) stateVersion = response.version;
+        refreshThread(normalizeComment(response.comment), id);
+        toast(message);
+      },
+      rollback(error) {
+        const restoreFocus = !previous && activeCommentId === id;
+        onFailure?.(error);
+        refreshThread(previous, id);
+        if (restoreFocus && comments.some(c => c.id === priorActive)) setActiveComment(priorActive);
+        toast(error.code || 'ERR_INTERNAL');
+      },
+    });
   }
 
   function publishReply(c, text, suggestion) {
-    if (pendingThreads.has(c.id)) return;
+    if (writes.has(c.id)) return;
     const now = new Date().toISOString();
     const reply = {id: 'pending-' + crypto.randomUUID(), author: {type: 'user', id: auth.currentActorId, name: auth.currentUser},
       text, suggestion, createdAt: now, updatedAt: now};
@@ -1407,14 +1426,6 @@ import { initializeTheme } from './theme.mjs';
     }));
     if (avatarTooltipTarget && !avatarTooltipTarget.isConnected) hideAvatarTooltip();
     collaboratorsGroup.hidden = !others.length;
-  }
-
-  function escapeHtml(s) {
-    return String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   const commentMath = new Map();
@@ -1804,7 +1815,7 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function reanchorBlock(blockId) {
+  function reanchorBlock(blockId, threads) {
     const base = baseBlockHtml.get(blockId);
     if (!base) return;
     const block = base.element;
@@ -1819,9 +1830,9 @@ import { initializeTheme } from './theme.mjs';
     block.innerHTML = base.html;
     const p = domProjection(block);
     const previews = [];
-    const spans = comments.flatMap(comment => {
+    const spans = threads.flatMap(comment => {
       if (comment.anchorStatus === 'orphaned' || comment.status === 'dismissed' ||
-          (footnote && !matchesStatusFilter(comment)) || !commentBlockIds(comment).includes(blockId)) return [];
+          (footnote && !matchesStatusFilter(comment))) return [];
       const match = commentAnchor(comment);
       const segment = match?.segments ? match.segments.find(s => s.id === blockId) : match;
       return segment ? [{comment, segment, multi: Boolean(match.segments)}] : [];
@@ -1833,13 +1844,21 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function reanchorBlocks(ids) {
-    for (const id of new Set(ids)) reanchorBlock(id);
-    updateFootnoteIndicators();
+    const byBlock = new Map();
+    for (const id of ids) byBlock.set(id, []);
+    if (!byBlock.size) return;
+    for (const c of comments) {
+      for (const id of commentBlockIds(c)) byBlock.get(id)?.push(c);
+    }
+    for (const [id, threads] of byBlock) reanchorBlock(id, threads);
+    updateFootnoteIndicators(byBlock.keys());
   }
 
-  function updateFootnoteIndicators() {
-    for (const [id, {callId}] of footnotePositions) {
-      const call = $(callId);
+  function updateFootnoteIndicators(ids) {
+    for (const id of ids) {
+      const position = footnotePositions.get(id);
+      if (!position) continue;
+      const call = $(position.callId);
       if (!call) continue;
       const visible = comments.filter(c => c.blockId === id && c.status !== 'dismissed' &&
         c.anchorStatus !== 'orphaned' && matchesStatusFilter(c));
@@ -1935,17 +1954,26 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function renderCommentsList() {
+  function renderCommentsList(reuseVisible = false) {
     saveReplyDraft();
     const visible = commentsInPaperOrder(matchesStatusFilter);
     $('margin-count').textContent = `${visible.length}`;
     const prevScroll = marginCanvas.scrollTop;
-    const frag = document.createDocumentFragment();
-    for (const c of visible) {
-      frag.appendChild(buildCommentCard(c));
+    if (reuseVisible) {
+      const keep = new Set(visible.map(c => c.id));
+      const cards = new Map();
+      for (const el of [...marginCanvas.children]) {
+        if (keep.has(el.dataset.commentId)) cards.set(el.dataset.commentId, el);
+        else el.remove();
+      }
+      for (const [i, c] of visible.entries()) {
+        if (!cards.has(c.id)) marginCanvas.insertBefore(buildCommentCard(c), marginCanvas.children[i] || null);
+      }
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const c of visible) frag.appendChild(buildCommentCard(c));
+      marginCanvas.replaceChildren(frag);
     }
-    marginCanvas.innerHTML = '';
-    marginCanvas.appendChild(frag);
     if (!visible.length) {
       const empty = document.createElement('p');
       empty.className = 'empty-notes';
@@ -1954,29 +1982,6 @@ import { initializeTheme } from './theme.mjs';
     }
     marginCanvas.scrollTop = prevScroll;
     updatePendingButtons();
-  }
-
-  const timeFormatters = new Map();
-
-  function formatTime(iso) {
-    if (!iso) return '';
-    try {
-      const language = currentLanguage();
-      if (!timeFormatters.has(language)) timeFormatters.set(language, new Intl.DateTimeFormat(language, {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}));
-      return timeFormatters.get(language).format(new Date(iso));
-    } catch {
-      return '';
-    }
-  }
-
-  function buildAuthorHtml(author) {
-    return buildAuthorMarkup(author, { fallbackHuman: t('anonymous'), fallbackAi: t('aiReviewer') });
-  }
-
-  function statusBadge(status) {
-    return status === 'accepted' || status === 'dismissed'
-      ? `<span class="pill pill-${status}">${t(status)}</span>`
-      : '';
   }
 
   function isPendingForUser(comment) {
@@ -2029,128 +2034,15 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function buildCommentCard(c) {
-    const isAi = c.author && c.author.type === 'ai';
-    const isRootAccepted = c.status === 'accepted' && c.acceptedSource === 'root';
-    const hasRootSuggestion = Boolean((c.suggestion || '').trim());
-    const isAiDelete = isRootAccepted && isAi && !hasRootSuggestion;
-    const isExpanded = c.id === activeCommentId || replyingCommentId === c.id;
-    const canResolve = canResolveThreads(auth.currentRole);
-    const canEdit = entry => canEditEntry(auth.currentActorId, entry);
-    const canDelete = entry => canDeleteEntry(auth.currentRole, auth.currentActorId, entry);
-    const acceptButton = (source, accepted, style = '') => canResolve ?
-      `<button type="button" class="mini-btn ${style} ${accepted ? 'is-on' : ''}" data-accept-source="${escapeHtml(source)}">
-        ${accepted ? t('undo') : t('acceptPreview')}
-      </button>` : '';
-
-    const card = document.createElement('div');
-    card.className = `comment-card ${c.status === 'accepted' ? 'is-accepted' : ''} ${c.status === 'dismissed' ? 'is-dismissed' : ''} ${c.id === activeCommentId ? 'is-active' : ''} ${isExpanded ? '' : 'is-compact'}`;
-    card.dataset.commentId = c.id;
-
-    let sugBlock = '';
-    if (hasRootSuggestion) {
-      sugBlock = `
-        <div class="cc-suggestion ${isRootAccepted ? 'is-active-source' : ''}">
-          <div class="cc-sug-head">
-            <span>${t('suggestion')}</span>
-            <div class="cc-sug-btns">
-              <button type="button" class="mini-btn" data-copy-text="${escapeHtml(c.suggestion)}">${t('copy')}</button>
-              ${acceptButton('root', isRootAccepted)}
-            </div>
-          </div>
-          <div class="cc-sug-text">${renderPreview(c.suggestion)}</div>
-        </div>`;
-    } else if (isAiDelete) {
-      sugBlock = `
-        <div class="cc-suggestion is-delete ${isRootAccepted ? 'is-active-source' : ''}">
-          <div class="cc-sug-head">
-            <span>${t('proposedDeletion')}</span>
-            ${acceptButton('root', isRootAccepted, 'del-accept')}
-          </div>
-        </div>`;
-    }
-
-    const repliesHtml = (c.replies || []).map((r) => {
-      const isRepAccepted = c.status === 'accepted' && c.acceptedSource === r.id;
-      const repSugHtml = r.suggestion
-        ? `<div class="cc-suggestion ${isRepAccepted ? 'is-active-source' : ''}" style="margin:6px 0 0;">
-             <div class="cc-sug-head">
-               <span>${t('suggestion')}</span>
-               <div class="cc-sug-btns">
-                 <button type="button" class="mini-btn" data-copy-text="${escapeHtml(r.suggestion)}">${t('copy')}</button>
-                 ${acceptButton(r.id, isRepAccepted)}
-               </div>
-             </div>
-             <div class="cc-sug-text">${renderPreview(r.suggestion)}</div>
-           </div>`
-        : '';
-      return `
-        <div class="reply-item">
-          <div class="reply-head">
-            ${buildAuthorHtml(r.author)}
-            <span>
-              <span style="color:var(--text-light);font-size:10.5px;">${formatTime(r.updatedAt)}</span>
-              ${canEdit(r) ? `<button type="button" class="cc-act-btn" data-reply-edit="${escapeHtml(r.id)}">${t('edit')}</button>` : ''}
-              ${canDelete(r) ? `<button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
-            </span>
-          </div>
-          ${r.text ? `<div class="reply-text">${renderLatexInlineText(r.text)}</div>` : ''}
-          ${repSugHtml}
-        </div>`;
-    }).join('');
-
-    const isReplying = replyingCommentId === c.id;
-    const draft = replyDrafts.get(c.id) || { text: '', suggestion: '' };
-    const replyBox = isReplying
-      ? `<form class="inline-composer" data-reply-form="${c.id}">
-           <div class="inline-composer-head">
-             <span>${t('reply')}</span>
-             <button type="button" class="cc-act-btn" data-expand-reply="${c.id}">${t('expandReply')}</button>
-           </div>
-           <textarea name="text" rows="2" placeholder="${escapeHtml(t('instructionPlaceholder'))}">${escapeHtml(draft.text)}</textarea>
-           <textarea name="suggestion" class="ed-mono" rows="2" placeholder="${escapeHtml(t('inlineSuggestionPlaceholder'))}">${escapeHtml(draft.suggestion)}</textarea>
-           <div class="inline-composer-foot">
-             <button type="button" class="btn-ghost btn-sm" data-cancel-reply>${t('cancel')}</button>
-             <button type="submit" class="btn-primary btn-sm">${t('send')}</button>
-           </div>
-         </form>`
-      : '';
-
-    const replyCount = (c.replies || []).length;
-
-    card.innerHTML = `
-      <div class="cc-head">
-        ${buildAuthorHtml(c.author)}
-        <div class="cc-tags">
-          ${statusBadge(c.status)}
-          ${c.category ? `<span class="pill pill-cat">${escapeHtml(c.category === 'Comment' ? t('commentCategory') : c.category)}</span>` : ''}
-          ${c.anchorStatus === 'orphaned' ? `<span class="pill pill-dismissed">${t('orphaned')}</span>` : ''}
-        </div>
-      </div>
-      ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
-      ${c.quote ? `<div class="cc-quote">“${renderLatexInlineText(c.quote)}”</div>` : ''}
-      ${c.comment ? `<div class="cc-body">${renderLatexInlineText(c.comment)}</div>` : ''}
-      ${sugBlock}
-      <div class="cc-meta">
-        ${c.subsection ? `${escapeHtml(c.subsection)} · ` : ''}${formatTime(c.updatedAt)}
-        ${replyCount > 0 ? ` · ${t('replyCount', {count:replyCount})}` : ''}
-        ${c.acceptedBy ? ` · ${escapeHtml(t('acceptedBy', {name:c.acceptedBy}))}` : ''}
-      </div>
-      <div class="cc-actions">
-        <button type="button" class="cc-act-btn" data-act-reply>${t('replyButton', {count:replyCount})}</button>
-        ${canEdit(c) ? `<button type="button" class="cc-act-btn" data-act-edit>${t('edit')}</button>` : ''}
-        ${canResolve ? `<button type="button" class="cc-act-btn" data-act-dismiss>${c.status === 'dismissed' ? t('restore') : t('dismiss')}</button>` : ''}
-        ${canDelete(c) ? `<button type="button" class="cc-act-btn danger" data-act-delete>${t('delete')}</button>` : ''}
-      </div>
-      ${(repliesHtml || replyBox) ? `<div class="cc-replies">
-        ${repliesHtml}
-        ${replyBox || `<div><button type="button" class="cc-act-btn" data-act-reply>${t('reply')}</button></div>`}
-      </div>` : ''}
-    `;
-
-    if (pendingThreads.has(c.id)) {
-      card.setAttribute('aria-busy', 'true');
-      card.querySelectorAll('button:not([data-copy-text]), textarea').forEach(el => { el.disabled = true; });
-    }
+    const card = createThreadCard(c, {auth, active: c.id === activeCommentId,
+      replying: c.id === replyingCommentId, draft: replyDrafts.get(c.id) || {text: '', suggestion: ''}, renderPreview});
+    setCardBusy(card, writes.has(c.id));
+    updateCard.set(card, next => {
+      if (!patchThreadCard(card, c, next, replyingCommentId === next.id)) return false;
+      c = next; // Event handlers always see the authoritative IDs and latest status.
+      setCardBusy(card, writes.has(c.id));
+      return true;
+    });
     let press, selectedByDrag = false;
     card.addEventListener('mousedown', e => {
       const sel = window.getSelection();
@@ -2173,7 +2065,7 @@ import { initializeTheme } from './theme.mjs';
     card.querySelectorAll('[data-copy-text]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        navigator.clipboard.writeText(btn.dataset.copyText || '').then(() => toast('copied'), () => toast('clipboardFailed'));
+        copyText(btn, btn.dataset.copyText || '', toast, 'copied');
       });
     });
 
@@ -2192,18 +2084,9 @@ import { initializeTheme } from './theme.mjs';
 
     card.querySelector('[data-act-dismiss]')?.addEventListener('click', async (e) => {
       e.stopPropagation();
-      setActiveComment(c.id);
-      const next = c.status === 'dismissed' ? 'open' : 'dismissed';
-      try {
-        const res = await api(`./api/comments/${encodeURIComponent(c.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ status: next }),
-        });
-        applyLocalUpdate(res.comment, res.version);
-        toast(next === 'dismissed' ? 'noteDismissed' : 'noteRestored');
-      } catch (err) {
-        toast(err.code || 'ERR_INTERNAL');
-      }
+      const status = c.status === 'dismissed' ? 'open' : 'dismissed';
+      return saveOptimistically(c, {...c, status, acceptedBy: null, acceptedSource: null, acceptedAt: null},
+        `./api/comments/${encodeURIComponent(c.id)}`, 'PATCH', {status}, status === 'open' ? 'noteRestored' : 'noteDismissed');
     });
 
     card.querySelector('[data-act-edit]')?.addEventListener('click', (e) => {
@@ -2221,13 +2104,7 @@ import { initializeTheme } from './theme.mjs';
     card.querySelector('[data-act-delete]')?.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!confirm(t('deleteConfirm'))) return;
-      try {
-        const res = await api(`./api/comments/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
-        applyLocalUpdate(null, res.version, c.id);
-        toast('deleted');
-      } catch (err) {
-        toast(err.code || 'ERR_INTERNAL');
-      }
+      await saveThreadChange(c.id, '', 'DELETE', undefined, 'deleted');
     });
 
     card.querySelectorAll('[data-act-reply]').forEach((btn) => {
@@ -2296,14 +2173,7 @@ import { initializeTheme } from './theme.mjs';
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const rid = btn.dataset.replyDel;
-        try {
-          const res = await api(`./api/comments/${encodeURIComponent(c.id)}/replies/${encodeURIComponent(rid)}`, { method: 'DELETE' });
-          setActiveComment(c.id);
-          applyLocalUpdate(res.comment, res.version);
-          toast('deleted');
-        } catch (err) {
-          toast(err.code || 'ERR_INTERNAL');
-        }
+        await saveThreadChange(c.id, '/replies/' + encodeURIComponent(rid), 'DELETE', undefined, 'deleted');
       });
     });
 
@@ -2332,7 +2202,7 @@ import { initializeTheme } from './theme.mjs';
         root.querySelectorAll(selector).forEach(mark => mark.classList.toggle('is-active', active));
       }
     }
-    updateFootnoteIndicators();
+    updateFootnoteIndicators(comments.filter(c => c.id === previous || c.id === commentId).map(c => c.blockId));
   }
 
   function focusComment(commentId, scrollPaperToText) {
@@ -2399,6 +2269,7 @@ import { initializeTheme } from './theme.mjs';
   // === Draggable Expandable Editor Overlay ===
   function openEditor(ctx) {
     editorCtx = ctx;
+    setWorking($('editor-submit'), false);
     const isReply = ctx.mode === 'new_reply' || ctx.mode === 'edit_reply';
     bindTranslation($('editor-win-title'), '', ctx.mode);
     bindTranslation($('editor-submit'), '', ctx.mode.startsWith('edit_') ? 'save' : 'publish');
@@ -2434,6 +2305,7 @@ import { initializeTheme } from './theme.mjs';
   function closeEditor() {
     editorOverlay.hidden = true;
     editorCtx = null;
+    if (recoveredDrafts.length) openEditor(recoveredDrafts.shift());
   }
 
   function updateEditorPreview() {
@@ -2449,7 +2321,14 @@ import { initializeTheme } from './theme.mjs';
   }
 
   $('ed-toggle-preview').addEventListener('change', updateEditorPreview);
-  $('ed-suggestion').addEventListener('input', updateEditorPreview);
+  let previewFrame;
+  $('ed-suggestion').addEventListener('input', () => {
+    if (previewFrame) return;
+    previewFrame = requestAnimationFrame(() => {
+      previewFrame = null;
+      if (editorCtx) updateEditorPreview();
+    });
+  });
   $('editor-close').addEventListener('click', closeEditor);
   $('editor-cancel').addEventListener('click', closeEditor);
   closeOnBackdrop(editorOverlay, closeEditor);
@@ -2494,69 +2373,42 @@ import { initializeTheme } from './theme.mjs';
     const suggestion = $('ed-suggestion').value.trim();
     if (!instruction && !suggestion) return toast('ERR_EMPTY_COMMENT');
 
-    submit.disabled = true;
+    setWorking(submit, true);
     try {
-      let res;
       if (context.mode === 'new_comment') {
-        const sel = context.selection;
-        res = await api('./api/comments', {
-          method: 'POST',
-          body: JSON.stringify({
-            blockId: sel.blockId,
-            endBlockId: sel.endBlockId,
-            subsection: sel.subsection,
-            quote: sel.quote,
-            anchorStart: sel.anchorStart,
-            anchorEnd: sel.anchorEnd,
-            anchorExact: sel.anchorExact, anchorOffset: sel.anchorOffset, prefix: sel.prefix, suffix: sel.suffix,
-            title: $('ed-title').value.trim(),
-            category: 'Comment',
-            comment: instruction,
-            suggestion,
-          }),
-        });
-        setActiveComment(res.comment.id);
+        const {selection} = context;
+        const title = $('ed-title').value.trim();
+        const body = {...selection, title, category: 'Comment', comment: instruction, suggestion};
+        delete body.overlapId;
+        const now = new Date().toISOString();
+        const optimistic = normalizeComment({...body, id: 'pending-' + crypto.randomUUID(), anchorStatus: 'anchored',
+          createdAt: now, updatedAt: now, author: {type: 'user', id: auth.currentActorId, name: auth.currentUser}});
+        closeEditor();
         window.getSelection()?.removeAllRanges();
-        toast('posted');
-      } else if (context.mode === 'edit_comment') {
-        res = await api(`./api/comments/${encodeURIComponent(context.commentId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            title: $('ed-title').value.trim(),
-            comment: instruction,
-            suggestion,
-          }),
+        return saveOptimistically(null, optimistic, './api/comments', 'POST', body, 'posted', error => {
+          const draft = {...context, title, instruction, suggestion};
+          if (editorCtx) recoveredDrafts.push(draft);
+          else openEditor(draft);
+          if (error.commentId && cardFor(error.commentId)) focusComment(error.commentId, false);
         });
-        setActiveComment(context.commentId);
-        toast('saved');
       } else if (context.mode === 'new_reply') {
         const c = comments.find(item => item.id === context.commentId);
         if (!c) return toast('ERR_COMMENT_NOT_FOUND');
+        if (writes.has(c.id)) return toast('savingNote');
         closeEditor();
         return publishReply(c, instruction, suggestion);
-      } else if (context.mode === 'edit_reply') {
-        res = await api(`./api/comments/${encodeURIComponent(context.commentId)}/replies/${encodeURIComponent(context.replyId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ text: instruction, suggestion }),
+      } else {
+        const reply = context.mode === 'edit_reply';
+        const suffix = reply ? '/replies/' + encodeURIComponent(context.replyId) : '';
+        const payload = reply ? {text: instruction, suggestion} : {title: $('ed-title').value.trim(), comment: instruction, suggestion};
+        await saveThreadChange(context.commentId, suffix, 'PATCH', payload, 'saved', () => {
+          if (editorCtx === context) closeEditor();
         });
-        setActiveComment(context.commentId);
-        toast('saved');
       }
-      if (editorCtx === context) closeEditor();
-      if (res) applyLocalUpdate(res.comment, res.version);
     } catch (err) {
-      if (err.commentId) {
-        if (editorCtx === context) closeEditor();
-        const latest = await api('./api/state').catch(() => null);
-        if (latest) {
-          reconcileComments(latest.comments);
-          stateVersion = latest.version;
-        }
-        focusComment(err.commentId, false);
-      }
       toast(err.code || 'ERR_INTERNAL');
     } finally {
-      submit.disabled = false;
+      if (!editorCtx || editorCtx === context) setWorking(submit, false);
     }
   });
 
@@ -2683,17 +2535,17 @@ import { initializeTheme } from './theme.mjs';
   // Filters
   function setStatusFilter(status) {
     filterStatus = status;
-    reanchorBlocks(footnotePositions.keys());
+    reanchorBlocks(comments.filter(c => footnotePositions.has(c.blockId)).map(c => c.blockId));
     $('status-filter').querySelectorAll('button').forEach(button => {
       button.classList.toggle('active', button.dataset.status === status);
     });
-    renderCommentsList();
+    renderCommentsList(true);
     updateCountersAndTOC();
   }
 
   $('status-filter').addEventListener('click', (e) => {
     const button = e.target.closest('button[data-status]');
-    if (button) setStatusFilter(button.dataset.status);
+    if (button && button.dataset.status !== filterStatus) setStatusFilter(button.dataset.status);
   });
   function buildAcceptedMarkdown() {
     const accepted = commentsInPaperOrder(c => c.status === 'accepted');
@@ -2746,11 +2598,16 @@ import { initializeTheme } from './theme.mjs';
     });
   }
 
+  let historyRequest = 0;
   async function renderDrawerActivity() {
+    const sequence = ++historyRequest;
+    const session = authSessionId;
+    const current = () => session === authSessionId && sequence === historyRequest && !historyDrawer.hidden;
     const list = $('history-list');
     list.innerHTML = `<div style="color:var(--text-light)">${t('loading')}</div>`;
     try {
       const data = await api('./api/history');
+      if (!current()) return;
       const items = (data.entries || []).filter((e) => e.action !== 'login' && e.action !== 'seed_review');
       if (!items.length) {
         list.innerHTML = `<div style="color:var(--text-light);font-size:12.5px;padding:12px 0;">${t('noActivity')}</div>`;
@@ -2772,13 +2629,14 @@ import { initializeTheme } from './theme.mjs';
         });
       });
     } catch (err) {
+      if (!current()) return;
       list.innerHTML = `<div style="color:var(--major)">${escapeHtml(errorMessage(err))}</div>`;
     }
   }
 
   $('drawer-tabs').addEventListener('click', (e) => {
     const tab = e.target.closest('[data-tab]');
-    if (!tab) return;
+    if (!tab || tab.classList.contains('active')) return;
     const name = tab.dataset.tab;
     $('drawer-tabs').querySelectorAll('.drawer-tab').forEach((b) => b.classList.toggle('active', b === tab));
     $('drawer-accepted-pane').hidden = name !== 'accepted';
@@ -2792,8 +2650,8 @@ import { initializeTheme } from './theme.mjs';
     renderDrawerAccepted();
     if (!$('drawer-activity-pane').hidden) renderDrawerActivity();
   });
-  $('btn-copy-accepted').addEventListener('click', () => {
-    navigator.clipboard.writeText(buildAcceptedMarkdown()).then(() => toast('acceptedCopied'), () => toast('clipboardFailed'));
+  $('btn-copy-accepted').addEventListener('click', event => {
+    copyText(event.currentTarget, buildAcceptedMarkdown(), toast, 'acceptedCopied');
   });
   $('history-close').addEventListener('click', () => { historyDrawer.hidden = true; });
   closeOnBackdrop(historyDrawer, () => { historyDrawer.hidden = true; });
@@ -2805,7 +2663,7 @@ import { initializeTheme } from './theme.mjs';
 
   $('btn-download-pdf').addEventListener('click', async () => {
     const button = $('btn-download-pdf');
-    button.disabled = true;
+    setWorking(button, true);
     try {
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([await fetchPdfBytes()], {type:'application/pdf'}));
@@ -2816,7 +2674,7 @@ import { initializeTheme } from './theme.mjs';
     } catch (error) {
       toast(error.code || 'ERR_INTERNAL');
     } finally {
-      button.disabled = false;
+      setWorking(button, false);
     }
   });
 
@@ -2861,9 +2719,10 @@ import { initializeTheme } from './theme.mjs';
   initializeTheme();
   $('demo-reset-btn').addEventListener('click', async event => {
     const button = event.currentTarget;
-    button.disabled = true;
+    setWorking(button, true);
     try {
       clearTimeout(pollTimer);
+      writes.reset();
       syncGeneration++;
       await (await demoAdapter).resetDemo();
       await signIn('guest', {});
@@ -2881,7 +2740,7 @@ import { initializeTheme } from './theme.mjs';
       startPolling();
       toast(error.code || 'ERR_INTERNAL');
     } finally {
-      button.disabled = false;
+      setWorking(button, false);
     }
   });
 

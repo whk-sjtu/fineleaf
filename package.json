@@ -1,6 +1,6 @@
 {
   "name": "fineleaf",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted collaborative LaTeX paper polishing workspace for co-authors and AI agents with synchronized PDF review and inline KaTeX previews.",
   "license": "MIT",
   "type": "module",

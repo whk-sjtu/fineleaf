@@ -1545,7 +1545,7 @@ async function selectText(page, selector, phrase) {
   await visible(page, '#selection-btn');
 }
 
-async function postNote(page, selector, phrase, title, suggestion) {
+async function postNote(page, selector, phrase, title, suggestion, {waitForSave = true} = {}) {
   await selectText(page, selector, phrase);
   await page.locator('#selection-btn').click();
   await page.locator('#ed-title').fill(title);
@@ -1553,7 +1553,8 @@ async function postNote(page, selector, phrase, title, suggestion) {
   if (suggestion) await page.locator('#ed-suggestion').fill(suggestion);
   await page.locator('#editor-submit').click();
   const card = page.locator('.comment-card').filter({has:page.getByText(title, {exact:true})});
-  await card.waitFor();
+  if (waitForSave) await card.and(page.locator('.comment-card:not([aria-busy="true"])')).waitFor();
+  else await card.waitFor();
   return card;
 }
 
@@ -1584,7 +1585,7 @@ async function checkDelayedThreadWrites() {
       await page.goto(origin + '/?lang=en&panes=text,comments');
       await visible(page, plainBlock);
       await page.evaluate(() => { window.holdWrite = true; });
-      const card = await postNote(page, plainBlock, plainPhrase, 'Draft title', 'Use $x^2$.');
+      const card = await postNote(page, plainBlock, plainPhrase, 'Draft title', 'Use $x^2$.', {waitForSave: false});
       assert.equal(await card.getAttribute('aria-busy'), 'true');
       assert.equal(await card.locator('[data-accept-source]').isDisabled(), true);
       await page.evaluate(() => document.querySelector('#editor-form').requestSubmit());
@@ -1635,7 +1636,7 @@ async function checkDelayedThreadWrites() {
       assert.equal(await form.evaluate(node => node.isConnected), true);
       // A collaborator can claim the selection between opening and submitting the editor.
       const blockId = 'p-sec-1-2', quote = 'Recurrent models';
-      await postNote(page, `#paper-body [data-block-id="${blockId}"]`, quote, 'My draft', 'Alternative');
+      await postNote(page, `#paper-body [data-block-id="${blockId}"]`, quote, 'My draft', 'Alternative', {waitForSave: false});
       const remote = await page.request.post(origin + '/api/comments', {headers: {'X-Sync-Key': syncKey},
         data: {blockId, quote, title: 'Concurrent note', comment: 'Discuss this selection.'}});
       assert.equal(remote.status(), 201);

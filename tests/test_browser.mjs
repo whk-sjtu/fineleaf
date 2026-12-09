@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkReviewWorkflows } from './browser-review-workflows.mjs';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -2010,6 +2011,7 @@ try {
     assert.ok(reply.suggestion);
   }
 
+  await checkReviewWorkflows({live, address, checkedPage, postNote, syncKey});
   await checkDelayedThreadWrites();
   await checkMultiBlockPreviews();
 

@@ -19,11 +19,13 @@ import unicodedata
 COMMAND = re.compile(r"\\([a-zA-Z@]+|.)", re.S)
 PARAGRAPH = re.compile(r"\n[ \t]*\n|\\par\b")
 SPACE = re.compile(r"\s+")
-# CTeX suppresses source line breaks between neighboring Chinese characters.
+# Join source line breaks after rendering, when font switches have disappeared
+# and the visible characters on either side of inline formatting are known.
 HAN = r"\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
-CJK_LINE_BREAK = re.compile(rf"(?<=[{HAN}，。！？、；：）】》〉”’」』])"
-                            r"(?P<braces>}*)[ \t]*\n[ \t]*"
-                            rf"(?=[{HAN}（【《〈“‘「『])")
+CJK_LINE_BREAK = re.compile(
+    rf"(?<=[{HAN}，。！？、；：）】》〉”’」』])(?P<closing>(?:</[a-z]+>)*)[ \t]*\n\s*"
+    rf'(?=(?:<[a-z][^>]*>)*(?:[{HAN}（【《〈“‘「『]|<span class="cite-group">))'
+)
 CTEX_PACKAGES = {"ctexart", "ctexrep", "ctexbook", "ctex"}
 CJK_PACKAGES = CTEX_PACKAGES | {"xeCJK", "CJKutf8", "CJK"}
 HEADING = {"chapter": -1, "section": 0, "subsection": 1, "subsubsection": 2}
@@ -1046,7 +1048,6 @@ class Parser:
     def inline(self, source, depth=0):
         if depth > 20:
             return html.escape(source)
-        source = CJK_LINE_BREAK.sub(r"\g<braces>", source)
         output, pos = [], 0
 
         def render(raw):
@@ -1162,7 +1163,8 @@ class Parser:
                         pos = end if macro[0] else skip_space(source, end)
                 continue
             # An unfamiliar formatting macro's braced arguments remain as prose.
-        return SPACE.sub(" ", "".join(output)).strip()
+        markup = CJK_LINE_BREAK.sub(r"\g<closing>", "".join(output))
+        return SPACE.sub(" ", markup).strip()
 
     def metadata(self):
         title = plain(self.inline(first_call(self.preamble, "title", default=self.config.get("title", ""))))

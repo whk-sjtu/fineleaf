@@ -17,7 +17,7 @@ from latex_parser import Parser, build, load_config, slugify
 
 try:
     import pymupdf as fitz
-    from pdf_map import build_map, caption_match
+    from pdf_map import build_map, caption_match, caption_score
 except ImportError:
     fitz = None
 
@@ -73,8 +73,31 @@ class ChinesePaperTests(unittest.TestCase):
 \end{document}""")
         paper, _ = build(self.config)
         self.assertEqual(paper["language"], "zh-CN")
-        self.assertEqual(paper["blocks"][0]["html"], "甲。 <strong>粗</strong>体）”《中文书》（引言）正文。")
+        self.assertEqual(paper["blocks"][0]["html"], "甲。<strong>粗</strong>体）”《中文书》（引言）正文。")
         self.assertEqual(slugify("ＡＢＣ"), "abc")
+
+    def test_line_breaks_use_visible_text_around_inline_commands(self):
+        self.tex.write_text(r"""
+\documentclass{ctexart}\begin{document}
+甲乙
+\textbf{丙}丁
+\emph{戊}
+己。
+\textbf{粗}
+
+使用
+\textbf{Python}
+实现。
+
+文献
+\cite{paper}。
+\begin{thebibliography}{9}\bibitem{paper}参考条目。\end{thebibliography}
+\end{document}""")
+        paper, _ = build(self.config)
+        first, mixed, citation = [b["html"] for b in paper["blocks"] if b["type"] == "paragraph"]
+        self.assertEqual(first, "甲乙<strong>丙</strong>丁<em>戊</em>己。<strong>粗</strong>")
+        self.assertEqual(mixed, "使用 <strong>Python</strong> 实现。")
+        self.assertTrue(citation.startswith('文献<span class="cite-group">'))
 
     def test_english_report_keeps_builtin_block_ids(self):
         self.tex.write_text(r"\documentclass{report}\title{Book}\begin{document}"
@@ -179,6 +202,8 @@ class ChinesePaperTests(unittest.TestCase):
         for label, number, caption in [("图１．１：模型", "1.1", "模型"), ("图 1-1　实验", "1-1", "实验"),
                                        ("表2.1精度", "2.1", "精度"), ("表 1：测量", "1", "测量")]:
             self.assertEqual(caption_match(label).groups()[1:], (number, caption))
+        self.assertIsNone(caption_score(caption_match("表 2 列出了所有测量值"), ""))
+        self.assertEqual(caption_score(caption_match("表 2"), ""), 0)
 
     @unittest.skipUnless(fitz, "PyMuPDF required")
     def test_single_column_table_and_figure_reference_in_prose(self):

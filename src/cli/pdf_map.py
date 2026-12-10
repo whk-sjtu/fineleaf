@@ -166,8 +166,10 @@ def caption_key(match):
 
 def caption_score(match, source):
     opening = normalize(match[3])[:45]
-    if not opening or not source:
+    if not opening:
         return 0
+    if not source:
+        return None if match.re is CJK_CAPTION else 0
     score = SequenceMatcher(None, opening, source[:len(opening)], autojunk=False).ratio()
     if score < 0.55 and (match.re is CJK_CAPTION or len(opening) >= 12):
         return None

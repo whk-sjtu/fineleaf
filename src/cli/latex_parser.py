@@ -19,7 +19,16 @@ import unicodedata
 COMMAND = re.compile(r"\\([a-zA-Z@]+|.)", re.S)
 PARAGRAPH = re.compile(r"\n[ \t]*\n|\\par\b")
 SPACE = re.compile(r"\s+")
-HEADING = {"section": 0, "subsection": 1, "subsubsection": 2}
+# Join source line breaks after rendering, when font switches have disappeared
+# and the visible characters on either side of inline formatting are known.
+HAN = r"\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+CJK_LINE_BREAK = re.compile(
+    rf"(?<=[{HAN}，。！？、；：）】》〉”’」』])(?P<closing>(?:</[a-z]+>)*)[ \t]*\n\s*"
+    rf'(?=(?:<[a-z][^>]*>)*(?:[{HAN}（【《〈“‘「『]|<span class="cite-group">))'
+)
+CTEX_PACKAGES = {"ctexart", "ctexrep", "ctexbook", "ctex"}
+CJK_PACKAGES = CTEX_PACKAGES | {"xeCJK", "CJKutf8", "CJK"}
+HEADING = {"chapter": -1, "section": 0, "subsection": 1, "subsubsection": 2}
 MATH_ENVS = {"equation", "align", "gather", "multline", "displaymath", "eqnarray"}
 FLOAT_ENVS = {"figure", "table"}
 WRAP_FLOATS = {"wrapfigure": "figure", "wraptable": "table"}
@@ -27,7 +36,9 @@ STYLES = {"emph": "em", "textit": "em", "textsl": "em", "textbf": "strong", "tex
           "underline": "u", "textsuperscript": "sup", "textsubscript": "sub"}
 UNWRAP = {"text": 1, "textrm": 1, "textsf": 1, "textsc": 1, "mbox": 1,
           "url": 1, "href": 2, "textcolor": 2, "colorbox": 2, "foreignlanguage": 2}
-DROP = {"label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color": 1,
+DROP = {"setCJKmainfont": 1, "setCJKsansfont": 1, "setCJKmonofont": 1, "ctexset": 1,
+        "xeCJKsetup": 1, "CJKfamily": 1, "songti": 0, "heiti": 0, "kaishu": 0, "fangsong": 0,
+        "label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color": 1,
         "footnotemark": 0, "index": 1, "citeindex": 1, "smallskip": 0, "medskip": 0,
         "bigskip": 0, "noindent": 0, "ignorespaces": 0, "centering": 0, "maketitle": 0, "newpage": 0,
         "clearpage": 0, "pagebreak": 0, "boldmath": 0, "unboldmath": 0, "and": 0,
@@ -43,7 +54,7 @@ CHARS = {"%": "%", "&": "&", "$": "$", "_": "_", "#": "#", "{": "{", "}": "}",
          "oe": "œ", "OE": "Œ", "i": "ı", "j": "ȷ", "textbackslash": "\\",
          "LaTeX": "LaTeX", "TeX": "TeX", "ldots": "…", "dots": "…", "newblock": " ",
          "quad": " ", "qquad": " ", "enspace": " ", "space": " "}
-REF_KINDS = {"section": "Section", "subsection": "Section", "subsubsection": "Section",
+REF_KINDS = {"chapter": "Chapter", "section": "Section", "subsection": "Section", "subsubsection": "Section",
              "figure": "Figure", "table": "Table", "equation": "Equation"}
 CITES = {"cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear"}
 REFS = {"ref", "eqref", "autoref", "cref", "Cref", "pageref"}
@@ -576,8 +587,39 @@ def inline_math(expr):
 
 
 def slugify(text):
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_text = decomposed.encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
+    if any(unicodedata.east_asian_width(c) in {"W", "F"} and c.isalpha() for c in decomposed):
+        digest = hashlib.sha256(unicodedata.normalize("NFC", text).encode()).hexdigest()[:12]
+        return (slug[:80] or "u") + "-" + digest
+    return slug
+
+
+def declared_packages(source):
+    return {name.strip() for _, _, (names,), _, _ in calls(source, {"documentclass", "usepackage", "RequirePackage"})
+            for name in names.split(",")}
+
+
+def chinese_text(text):
+    text = COMMAND.sub("", text)
+    letters = [c for c in text if c.isalpha()]
+    han = sum("CJK UNIFIED IDEOGRAPH" in unicodedata.name(c, "") for c in letters)
+    return bool(han and han * 2 >= len(letters) and not re.search("[ぁ-ヿ가-힣]", text))
+
+
+def language_metadata(config, title, packages, heading):
+    chinese = bool(CTEX_PACKAGES & packages) or chinese_text(title)
+    if not title or CJK_PACKAGES & packages:
+        chinese = chinese or chinese_text(heading)
+    language = config.get("language", "zh-CN" if chinese else "")
+    if not isinstance(language, str):
+        raise ValueError("Set language to a language tag such as zh-CN")
+    default_ui = "zh-CN" if language.lower().split("-")[0] == "zh" else "en"
+    metadata = {"defaultLang": config.get("defaultLang", config.get("default_lang", default_ui))}
+    if language:
+        metadata["language"] = language
+    return metadata
 
 
 def roman(number):
@@ -746,18 +788,20 @@ def float_directive(source, match):
 
 
 EVENTS = re.compile(
-    r"\\(section|subsection|subsubsection|paragraph|keywords|appendix|bibliography|printbibliography|begin|"
+    r"\\(chapter|section|subsection|subsubsection|paragraph|keywords|appendix|bibliography|printbibliography|begin|"
     r"counterwithin|numberwithin|setcounter|renewcommand)(\*)?(?![A-Za-z@])|"
     r"\\\[|(?<!\\)\$\$"
 )
 
 
-def block_events(source):
+def block_events(source, *, chapters=True):
     """Yield prose and structural blocks in source order."""
     cursor = search = 0
     while match := EVENTS.search(source, search):
         search = match.end()
         command, starred = match[1], bool(match[2])
+        if command == "chapter" and not chapters:
+            continue
         if match[0] in (r"\[", "$$"):
             close = r"\]" if match[0] == r"\[" else "$$"
             end = source.find(close, search)
@@ -871,7 +915,8 @@ class Parser:
                 body = before + "\n" + after
             else:
                 body = after
-        self.body = body
+        # CJKutf8 wraps real structural commands and prose inside the font environment.
+        self.body = re.sub(r"\\begin\s*\{CJK\*?\}\s*\{[^{}]*\}\s*\{[^{}]*\}|\\end\s*\{CJK\*?\}", "", body)
         self.unwrap = UNWRAP | configured_macros(config.get("unwrap_macros", {}))
         self.drop = DROP | configured_macros(config.get("drop_macros", {}))
         self.math_macros = {name.lstrip("\\"): value for name, value in config.get("math_macros", {}).items()}
@@ -1066,6 +1111,12 @@ class Parser:
                     output.append(html.escape(source[pos + 1:end]))
                     pos = end + 1
                 continue
+            if name == "setCJKfamilyfont":
+                # xeCJK accepts options both before and after the family name.
+                _, _, pos = arguments(source, pos, 1, tolerant=True)
+                _, _, pos = arguments(source, pos, 1, tolerant=True)
+                _, _, pos = arguments(source, pos, 0, 1, tolerant=True)
+                continue
             if name in INLINE_BUILTINS or name in self.drop or name in self.unwrap:
                 count = self.drop.get(name, self.unwrap.get(name, 2 if name in {"frac", "nicefrac"} else 1))
                 options, args, pos = arguments(source, pos, count, tolerant=True)
@@ -1112,7 +1163,8 @@ class Parser:
                         pos = end if macro[0] else skip_space(source, end)
                 continue
             # An unfamiliar formatting macro's braced arguments remain as prose.
-        return SPACE.sub(" ", "".join(output)).strip()
+        markup = CJK_LINE_BREAK.sub(r"\g<closing>", "".join(output))
+        return SPACE.sub(" ", markup).strip()
 
     def metadata(self):
         title = plain(self.inline(first_call(self.preamble, "title", default=self.config.get("title", ""))))
@@ -1157,6 +1209,8 @@ class Parser:
         within_section, float_formats = set(), {}
         appendix = False
         root = ""
+        chapter = ""
+        chapter_count = 0
         preamble_directives = [block for match in FLOAT_DIRECTIVE.finditer(self.preamble)
                                if (block := float_directive(self.preamble, match)[0]) is not None]
         for block in (*preamble_directives, *blocks):
@@ -1176,8 +1230,19 @@ class Parser:
                 appendix = True
                 root = ""
                 counters[:] = [0, 0, 0]
+                chapter_count = 0
+                chapter = ""
                 continue
-            if kind in HEADING:
+            if kind == "chapter":
+                if not block.options[0]:
+                    chapter_count += 1
+                    chapter = chr(64 + chapter_count) if appendix and chapter_count <= 26 else str(chapter_count)
+                    block.number = chapter
+                    counters[:] = [0, 0, 0]
+                    for target in ("figure", "table", "equation"):
+                        floats[target] = 0
+                block.id = "chap-" + (block.number or slugify(block.raw) or "untitled")
+            elif kind in HEADING:
                 level = HEADING[kind]
                 if not block.options[0]:
                     if level == 0:
@@ -1185,8 +1250,10 @@ class Parser:
                             floats[target] = 0
                     counters[level] += 1
                     counters[level + 1:] = [0] * (2 - level)
-                    root = chr(64 + counters[0]) if appendix and 0 < counters[0] < 27 else (
+                    root = chr(64 + counters[0]) if appendix and not chapter and 0 < counters[0] < 27 else (
                         roman(counters[0]) if use_roman and counters[0] else str(counters[0]))
+                    if chapter:
+                        root = chapter + "." + root
                     if ieee and level:
                         block.number = chr(64 + counters[1]) if level == 1 and 0 < counters[1] < 27 else str(counters[level])
                     else:
@@ -1197,10 +1264,13 @@ class Parser:
                 floats[kind] += 1
                 value = floats[kind]
                 block.number = roman(value) if ieee and kind == "table" else str(value)
+                if chapter:
+                    block.number = chapter + "." + block.number
                 if template := float_formats.get(kind):
                     formats = {"arabic": str, "Roman": roman, "roman": lambda n: roman(n).lower(),
                                "Alph": lambda n: chr(64 + n), "alph": lambda n: chr(96 + n)}
                     number = re.sub(r"\\thesection\b\s*", lambda _: root, template)
+                    number = number.replace(r"\thechapter", chapter)
                     number = re.sub(r"\\(arabic|Roman|roman|Alph|alph)\s*\{" + kind + r"\}",
                                     lambda m: formats[m[1]](value), number)
                     if re.fullmatch(r"[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*", number.strip()):
@@ -1214,7 +1284,7 @@ class Parser:
                     tag = first_call(row, "tag")
                     if not starred and not re.search(r"\\(?:notag|nonumber)\b", row) and not tag:
                         floats[kind] += 1
-                        tag = str(floats[kind])
+                        tag = (chapter + "." if chapter else "") + str(floats[kind])
                     if tag:
                         numbers.append(tag)
                     for _, _, (label,), _, _ in calls(row, {"label"}):
@@ -1266,15 +1336,29 @@ class Parser:
         if cache_key in self.figures:
             return self.figures[cache_key]
         ext = path.suffix.lower()
-        stem = re.sub(r"[^\w.-]", "-", path.stem, flags=re.ASCII).strip(".") or "figure"
+        normalized_stem = unicodedata.normalize("NFC", path.stem)
+        stem = re.sub(r"[^\w.-]", "-", normalized_stem, flags=re.ASCII).strip(".") or "figure"
+        key = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else path.name
+        digest = hashlib.sha256((unicodedata.normalize("NFC", key) + "\0" + clip).encode()).hexdigest()
+        if not normalized_stem.isascii():
+            code = digest[:12]
+            stem = (stem.strip(".-")[:220] or "figure") + "-" + code
         output_ext = ".png" if ext == ".pdf" else ext
         if ext not in GRAPHIC_EXTENSIONS:
             self.warnings.append(f"Unsupported figure format: {name}")
             return None
+        stem = stem[:255 - len(output_ext)]
         filename = stem + output_ext
         if filename in self.used_filenames:
-            code = hashlib.sha256((str(path) + clip).encode()).hexdigest()[:10]
-            filename = f"{stem}-{code}{output_ext}"
+            code = digest[:10]
+            suffix = "-" + code
+            index = 1
+            while True:
+                filename = stem[:255 - len(output_ext) - len(suffix)] + suffix + output_ext
+                if filename not in self.used_filenames:
+                    break
+                index += 1
+                suffix = f"-{code}-{index}"
         self.used_filenames.add(filename)
         self.figures_dir.mkdir(parents=True, exist_ok=True)
         destination = self.figures_dir / filename
@@ -1402,8 +1486,13 @@ class Parser:
         return "".join(parts)
 
     def parse(self):
-        events = list(block_events(self.body))
+        title = self.config.get("title", first_call(self.preamble, "title"))
+        heading = first_call(self.body, "chapter", "section")
+        language = language_metadata(self.config, title, declared_packages(self.preamble), heading)
+        chapters = language.get("language", "").lower().split("-")[0] == "zh"
+        events = list(block_events(self.body, chapters=chapters))
         self.number(events)
+        has_chapters = any(block.kind == "chapter" for block in events)
         metadata = self.metadata()
         output, section, subsection, pending = [], "", "", ""
         paragraph_number = Counter()
@@ -1448,6 +1537,9 @@ class Parser:
                 continue
             if kind in HEADING:
                 title = self.inline(raw)
+                if has_chapters:
+                    kind = {"chapter": "section", "section": "subsection", "subsection": "subsubsection",
+                            "subsubsection": "subsubsection"}[kind]
                 if kind == "section":
                     section, subsection = block.id, ""
                 else:
@@ -1501,7 +1593,7 @@ class Parser:
             reference["text"] = plain(self.inline(reference["text"]))
         return {
             **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
-            "defaultLang": self.config.get("defaultLang", self.config.get("default_lang", "en")),
+            **language,
             "blocks": output, "footnotes": self.footnotes, "references": list(self.references.values()),
         }
 

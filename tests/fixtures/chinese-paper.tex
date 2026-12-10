@@ -1,0 +1,40 @@
+\documentclass[fontset=fandol]{ctexart}
+\usepackage{xeCJK,graphicx}
+\setCJKmainfont{FandolSong-Regular.otf}
+\usepackage[a4paper,margin=30mm]{geometry}
+\newcommand{\keywords}[1]{\par\textbf{关键词：}#1\par}
+\title{中文论文的段落定位}
+\author{林文}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}本文考察中文排版对段落定位的影响。\end{abstract}
+\keywords{中文排版、文档检索}
+\section*{引言}
+在多栏页面上，读者通常先从上到下阅读左栏，再从右栏顶部接着阅读。检索程序
+需要保留这样的阅读顺序。
+
+设输入变量为 $x$。我们用下面的关系式计算输出值。
+\begin{equation}y=x+1\end{equation}
+\begin{figure}[ht]
+\centering\includegraphics[width=55mm]{模型架构.pdf}
+\caption{模型的计算步骤}
+\end{figure}
+\section{实验结果}
+实验分别记录单栏页面与双栏页面中的匹配结果，并检查每个段落是否能够跳转到对应位置。
+\begin{table}[ht]\centering
+\caption{不同页面的记录}
+\begin{tabular}{lr}\hline
+类型 & 数量 \\ \hline
+段落 & 15 \\
+插图 & 2 \\ \hline
+\end{tabular}
+\end{table}
+\begin{figure}[ht]
+\centering\includegraphics[width=55mm]{实验结果.pdf}
+\caption{匹配结果的分布}
+\end{figure}
+\begin{thebibliography}{9}
+\bibitem{typesetting} 林文。中文论文排版研究。
+\end{thebibliography}
+\end{document}

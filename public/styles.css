@@ -50,7 +50,7 @@
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --motion: 180ms var(--ease-out);
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, 'TeX Gyre Heros', 'Fira Sans', 'Liberation Sans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
-  --font-serif: 'Source Serif 4', 'Georgia', 'TeX Gyre Pagella', 'Liberation Serif', 'Noto Serif CJK SC', serif;
+  --font-serif: 'Source Serif 4', 'Georgia', 'TeX Gyre Pagella', 'Liberation Serif', 'Noto Serif CJK SC', 'Songti SC', 'STSong', 'SimSun', serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'Fira Mono', 'TeX Gyre Cursor', 'Liberation Mono', monospace;
   --radius: 10px;
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
@@ -811,6 +811,10 @@ button, input, textarea, select {
   line-height: 1.74;
   color: #1a1d21;
   overflow-wrap: break-word;
+}
+.paper-sheet[lang|="zh" i] {
+  line-height: 1.85;
+  line-break: strict;
 }
 .paper-header {
   text-align: center;

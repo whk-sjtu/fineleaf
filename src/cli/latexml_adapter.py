@@ -11,13 +11,14 @@ import platform
 import re
 import shutil
 import subprocess
+import unicodedata
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 from latex_parser import (
     GRAPHIC_EXTENSIONS, Parser, SPACE, TableCell, TableRow, group, image_size, inline_math, merge_header_lines, plain,
-    css_color, phantom_html, read_aux, render_table_head, skip_space, slugify, write_json,
+    css_color, language_metadata, phantom_html, read_aux, render_table_head, skip_space, slugify, write_json,
 )
 
 
@@ -29,6 +30,13 @@ LATEXML_NS = "{http://dlmf.nist.gov/LaTeXML}"
 VOID_TAGS = set("area base br col embed hr img input link meta param source track wbr".split())
 IGNORED_TAGS = {"script", "style", "template", "nav"}
 HEADINGS = {"section": "sec", "subsection": "subsec", "subsubsection": "subsubsec"}
+
+
+CJK_DIAGNOSTIC = re.compile(r"ctex|CJK|Fandol", re.I)
+
+
+class CJKConversionError(ValueError):
+    """LaTeXML reported a CJK error, possibly from a local class or style."""
 
 
 def find_binary():
@@ -130,7 +138,8 @@ def ident(value):
 
 
 def number(node):
-    value = compact(text(node.first("ltx_tag")))
+    value = unicodedata.normalize("NFKC", compact(text(node.first("ltx_tag"))))
+    value = re.sub(r"^(?:图|圖|表)\s*(?=[0-9A-Z])", "", value)
     value = re.sub(r"^(?:appendix|chapter|section|fig(?:ure)?\.?|table|algorithm)\s+", "", value,
                    flags=re.I).strip(" .:()[]")
     return value if re.fullmatch(r"[\w .-]+", value, flags=re.ASCII) else ""
@@ -195,9 +204,14 @@ def normalize_math(source):
 
 
 def source_index(xml):
-    graphics, keys, labels = {}, {}, {}
+    graphics, keys, labels, packages = {}, {}, {}, set()
     with xml.open("rb") as stream:
-        for _, element in ET.iterparse(stream, events=("end",)):
+        for event, element in ET.iterparse(stream, events=("end", "pi")):
+            if event == "pi":
+                declaration = re.match(r'latexml (?:class|package)="([^"]+)"', element.text or "")
+                if declaration:
+                    packages.update(name.strip() for name in declaration[1].split(","))
+                continue
             tag = element.tag.removeprefix(LATEXML_NS)
             if node_id := element.get(XML_ID):
                 if tag == "graphics":
@@ -207,7 +221,7 @@ def source_index(xml):
                 if label := element.get("labels"):
                     labels[node_id] = label.split()
             element.clear()
-    return graphics, keys, labels
+    return graphics, keys, labels, packages
 
 
 class Graphics:
@@ -339,11 +353,16 @@ class Adapter:
         self.reference_numbers = {}
         self.events = []
 
-    def render(self, source):
+    def render(self, source, packages=frozenset()):
         tree = HTMLTree(source).root
         document = tree.first("ltx_document")
         if not document:
             raise ValueError("LaTeXML-oxide did not produce a document")
+        title = compact(text(document.first("ltx_title_document"), {"ltx_note"}))
+        heading = next((n for n in document.descendants() if n.has("ltx_title_chapter") or n.has("ltx_title_section")), None)
+        language = language_metadata(self.config, self.config.get("title", title), packages, text(heading, {"ltx_tag"}))
+        self.has_chapters = (language.get("language", "").lower().split("-")[0] == "zh"
+                             and document.first("ltx_chapter") is not None)
         self.index_entries(document)
         self.walk(document, "", "")
         self.render_events()
@@ -356,7 +375,6 @@ class Adapter:
         if not self.blocks:
             raise ValueError("LaTeXML-oxide did not produce any reviewable blocks")
 
-        title = compact(text(document.first("ltx_title_document"), {"ltx_note"}))
         names = (compact(text(n, {"ltx_note"})) for n in document.descendants() if n.has("ltx_personname"))
         affiliations = (compact(text(n, {"ltx_contact_name", "ltx_note"})) for n in document.descendants()
                         if n.has("ltx_role_affiliation") or n.has("ltx_affiliation"))
@@ -365,7 +383,7 @@ class Adapter:
         metadata = {key: self.config.get(key, value) for key, value in metadata.items()}
         return {
             **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
-            "defaultLang": self.config.get("defaultLang", self.config.get("default_lang", "en")),
+            **language,
             "blocks": self.blocks, "footnotes": self.footnotes, "references": self.references,
         }
 
@@ -578,6 +596,8 @@ class Adapter:
                 continue
 
             kind = next((kind for kind in HEADINGS if node.has(f"ltx_{kind}")), "")
+            if self.has_chapters and kind:
+                kind = "subsection" if kind == "section" else "subsubsection"
             if node.has("ltx_appendix") or node.has("ltx_chapter"):
                 kind = "section"
             if kind:
@@ -654,10 +674,10 @@ class Adapter:
             return
         panels = [child for child in node.descendants() if child.tag == "figure" and
                   (child.has("ltx_table") or any(
-                      c.tag == "figcaption" and re.match(r"Table\s", compact(text(c)), re.I)
+                      c.tag == "figcaption" and re.match(r"(?:Table\s|表\s*(?=\d))", compact(text(c)), re.I)
                       for c in child.elements()))]
         is_table = (node.has("ltx_table") or node.has("ltx_tabular") or
-                    caption is not None and bool(re.match(r"Table\s", compact(text(caption)), re.I)))
+                    caption is not None and bool(re.match(r"(?:Table\s|表\s*(?=\d))", compact(text(caption)), re.I)))
         if not caption and panels and not is_table:
             for panel in panels:
                 self.float_blocks(panel, section, subsection)
@@ -677,7 +697,9 @@ class Adapter:
             title = self.contents(heading, omit={"ltx_tag"})
             block.update(title=title, plain_title=plain(title))
         elif kind == "references":
-            pass
+            title = compact(text(node.first("ltx_title")))
+            if title and title != "References":
+                block["title"] = escape(title)
         elif kind in {"abstract", "keywords", "paragraph"}:
             omit = {"ltx_title"}
             if block.get("role") == "algorithm":
@@ -987,7 +1009,8 @@ def convert(binary, args, directory, cwd, stage, warnings):
     if result.returncode:
         detail = next((line for line in reversed(diagnostics) if line.startswith(("Fatal:", "Error:"))),
                       next(iter(result.stderr.splitlines()), "No diagnostics"))
-        raise ValueError(f"LaTeXML-oxide {stage} failed (exit {result.returncode}): {detail}")
+        error_type = CJKConversionError if CJK_DIAGNOSTIC.search(detail) else ValueError
+        raise error_type(f"LaTeXML-oxide {stage} failed (exit {result.returncode}): {detail}")
     warnings.extend(f"LaTeXML-oxide {stage}: {line}" for line in diagnostics)
 
 
@@ -1013,14 +1036,18 @@ def build(config, binary):
         search = [item for path in paths for item in ("--path", path)]
         convert(binary, ["--dest", xml, *bibliography, *search, "--", source],
                 output, tex.parent, "TeX conversion", warnings)
+        if config.get("parser", "auto") == "auto":
+            for warning in warnings:
+                if ": Error:" in warning and CJK_DIAGNOSTIC.search(warning):
+                    raise CJKConversionError(warning)
         try:
-            graphics, keys, labels = source_index(xml)
+            graphics, keys, labels, packages = source_index(xml)
         except (OSError, ET.ParseError) as error:
             raise ValueError(f"LaTeXML-oxide did not produce readable XML: {error}") from error
         convert(binary, ["--dest", html, "--mathtex", "--nodefaultresources", "--nocache",
                          "--nographicimages", "--sourcedirectory", tex.parent, *search, "--", xml],
                 output, tex.parent, "HTML conversion", warnings)
         adapter = Adapter(config, output, graphics, keys, labels)
-        paper = adapter.render(html.read_text(encoding="utf-8"))
+        paper = adapter.render(html.read_text(encoding="utf-8"), packages)
         write_json(config["out"], paper)
         return paper, warnings + adapter.warnings

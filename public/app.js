@@ -1543,6 +1543,15 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function renderPaper() {
+    const language = paperData.language || 'en';
+    $('paper-sheet').lang = language;
+    const chinese = /^zh(?:-|$)/i.test(language);
+    function captionLabel(kind, number) {
+      const original = (kind === 'figure' ? 'Fig. ' : 'TABLE ') + number + '.';
+      if (!chinese) return '<strong>' + original + '</strong>';
+      const label = kind === 'figure' ? '图' : '表';
+      return `<strong data-source-text="${original}">${label} ${number}</strong>`;
+    }
     updatePaperMetadata();
     paperHeader.innerHTML = `
       <h1 class="paper-title">${escapeHtml(paperData.title)}</h1>
@@ -1602,12 +1611,12 @@ import { initializeTheme } from './theme.mjs';
         bodyParts.push(`
           <figure class="paper-figure" id="${b.anchor}" data-block-id="${b.id}" data-figure-number="${b.number}">
             ${media}
-            <figcaption><strong>Fig. ${b.number}.</strong> ${b.caption}</figcaption>
+            <figcaption>${captionLabel('figure', b.number)} ${b.caption}</figcaption>
           </figure>`);
       } else if (b.type === 'table') {
         bodyParts.push(`
           <div class="paper-table-wrap" id="${b.anchor}" data-block-id="${b.id}">
-            <div class="paper-table-cap" id="cap-${b.id}"><strong>TABLE ${b.number}.</strong> ${b.caption}</div>
+            <div class="paper-table-cap" id="cap-${b.id}">${captionLabel('table', b.number)} ${b.caption}</div>
             <div class="paper-table-scroll" tabindex="0" role="region" aria-labelledby="cap-${b.id}">${b.html}</div>
             ${b.note ? `<div class="paper-table-note">${b.note}</div>` : ''}
           </div>`);

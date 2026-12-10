@@ -9,4 +9,4 @@ export const contentType = file => figureType(file.split('/').at(-1)) || types[f
 
 export const isFigure = file => Boolean(figureType(file));
 
-export const sharedAssets = ['/core/roles.mjs', '/core/roles.json'];
+export const sharedAssets = ['/core/roles.mjs', '/core/roles.json', '/core/equations.mjs'];

@@ -1000,6 +1000,13 @@ mark.ann-mark.is-active,
   overflow-x: auto;
 }
 .paper-eq-num { font-family: var(--font-serif); font-size: 14px; color: var(--text-muted); flex-shrink: 0; }
+.paper-eq-tagged .paper-eq-body .katex-display > .katex > .katex-html > .tag {
+  color: var(--text-muted);
+}
+.paper-eq-tagged .paper-eq-body .katex-display > .katex > .katex-html > .tag .mord.text {
+  font-family: var(--font-serif);
+  font-size: 14px;
+}
 
 .paper-figure {
   margin: 22px 0;

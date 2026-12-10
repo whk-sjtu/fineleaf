@@ -303,6 +303,208 @@ By \cite{source}, $\NN{2}$.
         self.assertTrue(any("Lemma 1" in block.get("html", "") for block in paper["blocks"]))
         self.assertEqual([ref["key"] for ref in paper["references"]], ["source"], warnings)
 
+    def test_multiline_equation_aux_numbers_mixed_notag_and_table_links(self):
+        aux = self.root / "main.aux"
+        aux.write_text("\n".join([
+            r"\newlabel{eq:single}{{2}{1}{}{equation.0.2}{}}",
+            r"\newlabel{eq:mix1}{{3}{1}{}{equation.0.3}{}}",
+            r"\newlabel{eq:a1}{{17}{2}{}{equation.0.17}{}}",
+            r"\newlabel{eq:a2}{{18}{2}{}{equation.0.18}{}}",
+            r"\newlabel{eq:a3}{{19}{2}{}{equation.0.19}{}}",
+            r"\newlabel{eq:second}{{21}{2}{}{equation.0.21}{}}",
+        ]))
+        html = """<!DOCTYPE html><html><body><article class="ltx_document">
+        <section id="S1" class="ltx_section">
+        <h2 class="ltx_title ltx_title_section"><span class="ltx_tag">1 </span>Method</h2>
+        <div class="ltx_para"><p class="ltx_p">
+          See (<a href="#S1.E1" class="ltx_ref"><span class="ltx_text ltx_ref_tag">1</span></a>),
+          (<a href="#S1.E2" class="ltx_ref"><span class="ltx_text ltx_ref_tag">2</span></a>),
+          (<a href="#S1.E3" class="ltx_ref"><span class="ltx_text ltx_ref_tag">3</span></a>),
+          (<a href="#S1.E4" class="ltx_ref"><span class="ltx_text ltx_ref_tag">4</span></a>),
+          (<a href="#S1.E5" class="ltx_ref"><span class="ltx_text ltx_ref_tag">5</span></a>),
+          (<a href="#S1.E6" class="ltx_ref"><span class="ltx_text ltx_ref_tag">6</span></a>),
+          <a href="#S1.E3" class="ltx_ref">here</a>,
+          <a href="#S1.E3" class="ltx_ref"><em>link</em></a>,
+          and <math alttext="\\text{Eq. \\eqref{eq:a2}}"><mi>x</mi></math>.
+        </p>
+        <table id="S1.E1" class="ltx_equation ltx_eqn_table"><tbody>
+          <tr class="ltx_equation"><td><math alttext="x=1"><mi>x</mi></math></td>
+          <td><span class="ltx_tag ltx_tag_equation">(1)</span></td></tr>
+        </tbody></table>
+        <table id="S1.Ex1" class="ltx_equation ltx_eqn_table"><tbody>
+          <tr class="ltx_equation"><td><math alttext="y=2"><mi>y</mi></math></td></tr>
+        </tbody></table>
+        <table id="S1.EGx1" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table">
+          <tbody id="S1.E2"><tr class="ltx_equation"><td><math alttext="m_1"><mi>m</mi></math></td><td><math alttext="=1"><mo>=</mo></math></td><td><span class="ltx_tag">(2)</span></td></tr></tbody>
+          <tbody id="S1.Ex2"><tr class="ltx_equation"><td><math alttext="m_2"><mi>m</mi></math></td><td><math alttext="=2"><mo>=</mo></math></td></tr></tbody>
+        </table>
+        <table id="S1.EGx2" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table">
+          <tbody id="S1.E3"><tr class="ltx_equation"><td><math alttext="a"><mi>a</mi></math></td><td><math alttext="=1"><mo>=</mo></math></td><td><span class="ltx_tag">(3)</span></td></tr></tbody>
+          <tbody id="S1.E4"><tr class="ltx_equation"><td><math alttext="b"><mi>b</mi></math></td><td><math alttext="=2"><mo>=</mo></math></td><td><span class="ltx_tag">(4)</span></td></tr></tbody>
+          <tbody id="S1.E5"><tr class="ltx_equation"><td><math alttext="c"><mi>c</mi></math></td><td><math alttext="=3"><mo>=</mo></math></td><td><span class="ltx_tag">(5)</span></td></tr></tbody>
+        </table>
+        <table id="S1.EGx3" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table">
+          <tbody id="S1.Ex3"><tr class="ltx_equation"><td><math alttext="p"><mi>p</mi></math></td><td><math alttext="=1"><mo>=</mo></math></td></tr></tbody>
+          <tbody id="S1.E6"><tr class="ltx_equation"><td><math alttext="q"><mi>q</mi></math></td><td><math alttext="=2"><mo>=</mo></math></td><td><span class="ltx_tag">(6)</span></td></tr></tbody>
+        </table>
+        <table id="S1.EGx4" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table">
+          <tbody id="S1.Ex4"><tr class="ltx_equation"><td><math alttext="u"><mi>u</mi></math></td><td><math alttext="=1"><mo>=</mo></math></td></tr></tbody>
+          <tbody id="S1.Ex5"><tr class="ltx_equation"><td><math alttext="v"><mi>v</mi></math></td><td><math alttext="=2"><mo>=</mo></math></td></tr></tbody>
+        </table></div>
+        <figure id="S1.T1" class="ltx_table">
+          <figcaption class="ltx_caption"><span class="ltx_tag">Table 1: </span>Notation</figcaption>
+          <table class="ltx_tabular"><tbody>
+            <tr><td>Single</td><td>Eq. (<a href="#S1.E1" class="ltx_ref"><span class="ltx_text ltx_ref_tag">1</span></a>)</td></tr>
+            <tr><td>Mix</td><td>Eq. (<a href="#S1.E2" class="ltx_ref"><span class="ltx_text ltx_ref_tag">2</span></a>)</td></tr>
+            <tr><td>Align2</td><td>Eq. (<a href="#S1.E4" class="ltx_ref"><span class="ltx_text ltx_ref_tag">4</span></a>)</td></tr>
+            <tr><td>Align3</td><td>Eq. (<a href="#S1.E5" class="ltx_ref"><span class="ltx_text ltx_ref_tag">5</span></a>)</td></tr>
+            <tr><td>SecondOnly</td><td>Eq. (<a href="#S1.E6" class="ltx_ref"><span class="ltx_text ltx_ref_tag">6</span></a>)</td></tr>
+          </tbody></table>
+        </figure>
+        </section></article></body></html>"""
+        labels = {
+            "S1.E1": ["LABEL:eq:single"],
+            "S1.E2": ["LABEL:eq:mix1"],
+            "S1.E3": ["LABEL:eq:a1"],
+            "S1.E4": ["LABEL:eq:a2"],
+            "S1.E5": ["LABEL:eq:a3"],
+            "S1.E6": ["LABEL:eq:second"],
+        }
+        converter = adapter.Adapter({**self.config, "aux": aux}, self.root, {}, {}, labels)
+        paper = converter.render(html)
+        blocks = {block["id"]: block for block in paper["blocks"]}
+        self.assertEqual(blocks["eq-2"]["number"], "2")
+        self.assertNotIn("rowNumbers", blocks["eq-2"])
+        self.assertEqual(blocks["eq-star"]["number"], "")
+        self.assertNotIn("rowNumbers", blocks["eq-star"])
+        self.assertEqual(blocks["eq-3"]["number"], "3")
+        self.assertEqual(blocks["eq-3"]["rowNumbers"], ["3", ""])
+        self.assertNotIn("numbers", blocks["eq-3"])
+        self.assertEqual(blocks["eq-17"]["number"], "17")
+        self.assertEqual(blocks["eq-17"]["numbers"], ["17", "18", "19"])
+        self.assertEqual(blocks["eq-17"]["rowNumbers"], ["17", "18", "19"])
+        self.assertEqual(blocks["eq-21"]["number"], "21")
+        self.assertEqual(blocks["eq-21"]["rowNumbers"], ["", "21"])
+        self.assertEqual(blocks["eq-star-2"]["number"], "")
+        self.assertNotIn("rowNumbers", blocks["eq-star-2"])
+
+        prose = blocks["p-sec-1-1"]["html"]
+        for expected in [
+            '<a href="#eq-2">2</a>',
+            '<a href="#eq-3">3</a>',
+            '<a href="#eq-17">17</a>',
+            '<a href="#eq-17">18</a>',
+            '<a href="#eq-17">19</a>',
+            '<a href="#eq-21">21</a>',
+            '<a href="#eq-17">here</a>',
+            '<a href="#eq-17"><em>link</em></a>',
+            r'data-latex="\text{Eq. (18)}"',
+        ]:
+            self.assertIn(expected, prose)
+
+        table_html = blocks["table-1"]["html"]
+        for expected in [
+            '<a href="#eq-2">2</a>',
+            '<a href="#eq-3">3</a>',
+            '<a href="#eq-17">18</a>',
+            '<a href="#eq-17">19</a>',
+            '<a href="#eq-21">21</a>',
+        ]:
+            self.assertIn(expected, table_html)
+
+    @unittest.skipUnless(adapter.find_binary(), "LaTeXML-oxide is optional")
+    def test_live_multiline_equations_aux_and_table_eqrefs(self):
+        self.tex.write_text(r"""
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\section{Equations}
+Refs: \eqref{eq:single}, \eqref{eq:mix}, \eqref{eq:a1}, \eqref{eq:a2}, \eqref{eq:a3}, \eqref{eq:g2}, \eqref{eq:sub}, \eqref{eq:sub2}.
+\begin{equation}\label{eq:single}
+x = 1
+\end{equation}
+\begin{equation*}
+y = 2
+\end{equation*}
+\begin{align}
+m_1 &= 1 \label{eq:mix} \\
+m_2 &= 2 \notag
+\end{align}
+\begin{align}
+a &= 1 \label{eq:a1} \\
+b &= 2 \label{eq:a2} \\
+c &= 3 \label{eq:a3}
+\end{align}
+\begin{align*}
+u &= 1 \\
+v &= 2
+\end{align*}
+\begin{gather}
+g_1 = 1 \label{eq:g1} \\
+g_2 = 2 \label{eq:g2}
+\end{gather}
+\begin{subequations}\label{eq:sub}
+\begin{align}
+s_1 &= 1 \label{eq:sub1} \\
+s_2 &= 2 \label{eq:sub2}
+\end{align}
+\end{subequations}
+\begin{table}
+\caption{Notation}
+\begin{tabular}{ll}
+Mix & Eq. \eqref{eq:mix} \\
+Row2 & Eq. \eqref{eq:a2} \\
+Row3 & Eq. \eqref{eq:a3} \\
+Sub2 & Eq. \eqref{eq:sub2} \\
+\end{tabular}
+\end{table}
+\end{document}
+""")
+        aux = self.root / "main.aux"
+        aux.write_text("\n".join([
+            r"\newlabel{eq:single}{{2}{1}{}{equation.0.2}{}}",
+            r"\newlabel{eq:mix}{{3}{1}{}{equation.0.3}{}}",
+            r"\newlabel{eq:a1}{{17}{2}{}{equation.0.17}{}}",
+            r"\newlabel{eq:a2}{{18}{2}{}{equation.0.18}{}}",
+            r"\newlabel{eq:a3}{{19}{2}{}{equation.0.19}{}}",
+            r"\newlabel{eq:g1}{{20}{2}{}{equation.0.20}{}}",
+            r"\newlabel{eq:g2}{{21}{2}{}{equation.0.21}{}}",
+            r"\newlabel{eq:sub}{{22}{2}{}{equation.0.22}{}}",
+            r"\newlabel{eq:sub1}{{22a}{2}{}{equation.0.22a}{}}",
+            r"\newlabel{eq:sub2}{{22b}{2}{}{equation.0.22b}{}}",
+        ]))
+        paper, _ = adapter.build({**self.config, "aux": aux}, adapter.find_binary())
+        blocks = {block["id"]: block for block in paper["blocks"]}
+        self.assertEqual(blocks["eq-3"]["rowNumbers"], ["3", ""])
+        self.assertEqual(blocks["eq-17"]["numbers"], ["17", "18", "19"])
+        self.assertEqual(blocks["eq-17"]["rowNumbers"], ["17", "18", "19"])
+        self.assertEqual(blocks["eq-20"]["rowNumbers"], ["20", "21"])
+        self.assertTrue(blocks["eq-20"]["latex"].startswith(r"\begin{gathered}"))
+        self.assertEqual(blocks["eq-22a"]["numbers"], ["22a", "22b"])
+        self.assertEqual(blocks["eq-22a"]["rowNumbers"], ["22a", "22b"])
+        self.assertEqual(blocks["eq-star-2"]["number"], "")
+        self.assertNotIn("rowNumbers", blocks["eq-star-2"])
+        prose = blocks["p-sec-1-1"]["html"]
+        for expected in [
+            '<a href="#eq-2">2</a>',
+            '<a href="#eq-3">3</a>',
+            '<a href="#eq-17">17</a>',
+            '<a href="#eq-17">18</a>',
+            '<a href="#eq-17">19</a>',
+            '<a href="#eq-20">21</a>',
+            '<a href="#eq-22a">22</a>',
+            '<a href="#eq-22a">22b</a>',
+        ]:
+            self.assertIn(expected, prose)
+        table_html = blocks["table-1"]["html"]
+        for expected in [
+            '<a href="#eq-3">3</a>',
+            '<a href="#eq-17">18</a>',
+            '<a href="#eq-17">19</a>',
+            '<a href="#eq-22a">22b</a>',
+        ]:
+            self.assertIn(expected, table_html)
+
 
 if __name__ == "__main__":
     unittest.main()

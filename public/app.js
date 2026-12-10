@@ -9,6 +9,7 @@ import { escapeHtml, hasBlockLatex, renderLatexPreview } from './latex-preview.m
 import { paperNavigation } from './paper-links.mjs';
 import { applyHumanAvatar } from './avatars.mjs';
 import { createMenu } from './menu.mjs';
+import { equationRenderInfo } from './core/equations.mjs';
 import { canManageWorkspace, parseShareFragment } from './core/roles.mjs';
 import { applyTranslations, bindTranslation, errorMessage, initializeLanguage, t, toggleLanguage } from './i18n.mjs';
 import { initializeTheme } from './theme.mjs';
@@ -1533,7 +1534,7 @@ import { initializeTheme } from './theme.mjs';
       } catch {}
     });
     root.querySelectorAll('.paper-eq-body').forEach((el) => {
-      const tex = el.getAttribute('data-latex');
+      const tex = el.getAttribute('data-render-latex') || el.getAttribute('data-latex');
       if (!tex || el.dataset.rendered) return;
       try {
         el.innerHTML = window.katex.renderToString(tex, { throwOnError: false, displayMode: true });
@@ -1588,10 +1589,12 @@ import { initializeTheme } from './theme.mjs';
         bodyParts.push(`<${tag} class="paper-list"${anchor} data-block-id="${b.id}" data-sub="${currentSub}">${lis}</${tag}>`);
       } else if (b.type === 'equation') {
         const idAttr = b.anchor ? `id="${b.anchor}"` : '';
-        const numHtml = b.number ? `<span class="paper-eq-num">(${b.number})</span>` : '';
+        const { latex: renderLatex, inlineTags } = equationRenderInfo(b);
+        const renderAttr = inlineTags ? ` data-render-latex="${escapeHtml(renderLatex)}"` : '';
+        const numHtml = !inlineTags && b.number ? `<span class="paper-eq-num">(${escapeHtml(b.number)})</span>` : '';
         bodyParts.push(`
-          <div class="paper-eq" ${idAttr} data-block-id="${b.id}">
-            <div class="paper-eq-body" data-latex="${escapeHtml(b.latex)}">$$${escapeHtml(b.latex)}$$</div>
+          <div class="paper-eq${inlineTags ? ' paper-eq-tagged' : ''}" ${idAttr} data-block-id="${b.id}">
+            <div class="paper-eq-body" data-latex="${escapeHtml(b.latex)}"${renderAttr}>$$${escapeHtml(b.latex)}$$</div>
             ${numHtml}
           </div>`);
       } else if (b.type === 'figure') {

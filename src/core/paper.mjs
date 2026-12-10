@@ -1,3 +1,4 @@
+import { equationRenderInfo, validEquationNumber } from './equations.mjs';
 import { figureType } from './figure-names.mjs';
 import { projection } from './anchors.mjs';
 
@@ -35,7 +36,11 @@ export function paperBlocks(paper, {legacyFigures = false} = {}) {
         (b.number !== undefined && (typeof b.number !== 'string' || !/^[\w .-]*$/.test(b.number)))) throw Error('Invalid paper block');
     if (['section','subsection','subsubsection'].includes(b.type) && (typeof b.number !== 'string' || typeof b.title !== 'string' ||
         typeof b.plain_title !== 'string' || !validId(b.anchor))) throw Error('Invalid section');
-    if (b.type === 'equation' && typeof b.latex !== 'string') throw Error('Invalid equation');
+    if (b.type === 'equation' && (typeof b.latex !== 'string' ||
+        (b.numbers !== undefined && (!Array.isArray(b.numbers) || !b.numbers.every(validEquationNumber))) ||
+        (b.rowNumbers !== undefined && (!Array.isArray(b.rowNumbers) || !b.rowNumbers.every(validEquationNumber))))) {
+      throw Error('Invalid equation');
+    }
     ids.add(b.id);
     let value;
     switch (b.type) {
@@ -47,7 +52,11 @@ export function paperBlocks(paper, {legacyFigures = false} = {}) {
       case 'itemize':
         if (!Array.isArray(b.items) || (b.ordered !== undefined && typeof b.ordered !== 'boolean')) throw Error('Invalid list');
         value = b.items.map(plain).join(''); break;
-      case 'equation': value = '$' + b.latex + '$' + (b.number ? ' (' + b.number + ')' : ''); break;
+      case 'equation': {
+        const { inlineTags } = equationRenderInfo(b);
+        value = '$' + b.latex + '$' + (!inlineTags && b.number ? ' (' + b.number + ')' : '');
+        break;
+      }
       case 'figure':
         validateImage(b, legacyFigures);
         if (b.images !== undefined) {

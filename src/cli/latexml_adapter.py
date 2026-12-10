@@ -145,6 +145,46 @@ def number(node):
     return value if re.fullmatch(r"[\w .-]+", value, flags=re.ASCII) else ""
 
 
+def equation_rows(node):
+    rows = []
+    for container in node.elements():
+        if container.tag in {"tbody", "thead", "tfoot"}:
+            tr_rows = [tr for tr in container.elements() if tr.tag == "tr" and tr.has("ltx_equation")]
+            tbody_id = container.attrs.get("id", "")
+            for tr in tr_rows:
+                ids = [i for i in (tr.attrs.get("id", ""), tbody_id if len(tr_rows) == 1 else "") if i]
+                rows.append((tr, ids))
+        elif container.tag == "tr" and container.has("ltx_equation"):
+            row_id = container.attrs.get("id", "")
+            rows.append((container, [row_id] if row_id else []))
+    if not rows:
+        tr_rows = [n for n in node.descendants() if n.tag == "tr" and n.has("ltx_equation")]
+        if tr_rows:
+            rows = [(tr, [tr.attrs["id"]] if tr.attrs.get("id") else []) for tr in tr_rows]
+        else:
+            node_id = node.attrs.get("id", "")
+            rows = [(node, [node_id] if node_id else [])]
+    node_id = node.attrs.get("id", "")
+    if len(rows) == 1 and node_id and node_id not in rows[0][1]:
+        rows[0][1].append(node_id)
+    return rows
+
+
+def format_ref_tag(raw, resolved):
+    if re.fullmatch(r"\([\w .-]+\)", raw, flags=re.ASCII):
+        return f"({escape(resolved)})"
+    if re.fullmatch(r"[\w.-]+", raw, flags=re.ASCII) and (
+        any(ch.isdigit() for ch in raw) or re.fullmatch(r"[A-Z]+(?:\.[A-Z]+)*", raw, flags=re.ASCII)
+    ):
+        return escape(resolved)
+    if match := re.match(
+        r"^((?:Equation|Eq\.?|Section|Sec\.?|Figure|Fig\.?|Table|Appendix|App\.?)\s+)(\(?)([\w.-]+)(\)?)$",
+        raw, flags=re.I | re.ASCII,
+    ):
+        return f"{escape(match[1])}{match[2]}{escape(resolved)}{match[4]}"
+    return None
+
+
 def fragment(href):
     # Only same-document links survive the conversion.
     return unquote(href[1:]) if href.startswith("#") else ""
@@ -351,6 +391,8 @@ class Adapter:
         self.blocks, self.footnotes, self.references = [], [], []
         self.targets, self.notes, self.note_targets, self.citations = {}, {}, {}, {}
         self.reference_numbers = {}
+        self.target_numbers = {}
+        self.equation_row_numbers = {}
         self.events = []
 
     def render(self, source, packages=frozenset()):
@@ -473,11 +515,15 @@ class Adapter:
         source = re.sub(r"\\(eqref|ref)\{([^{}]+)\}", reference, math_source(node))
         return normalize_math(source)
 
-    def inline(self, node, omit=(), *, table=False):
+    def inline(self, node, omit=(), *, table=False, ref_number=""):
         if isinstance(node, str):
             return escape(re.sub(r"[ \t\r\n\f]+", " ", node), quote=False)
         if node.tag in IGNORED_TAGS or any(node.has(cls) for cls in omit):
             return ""
+        if ref_number and node.has("ltx_ref_tag"):
+            raw = compact(text(node))
+            formatted = format_ref_tag(raw, ref_number)
+            return formatted if formatted is not None else escape(raw)
         if node.tag == "math":
             source = self.math(node)
             return inline_math(source) if source else escape(compact(text(node)))
@@ -500,7 +546,7 @@ class Adapter:
                      if item.has("ltx_item") or item.tag == "li"]
             return "".join(f'<br>{i}. {line}' if node.tag == "ol" else f'<br>• {line}'
                            for i, line in enumerate(lines, 1))
-        value = "".join(self.inline(child, omit, table=table) for child in node.children)
+        value = "".join(self.inline(child, omit, table=table, ref_number=ref_number) for child in node.children)
         if node.has("ltx_phantom") or node.has("ltx_hphantom"):
             return phantom_html(value)
         if node.tag == "a":
@@ -508,6 +554,15 @@ class Adapter:
             if key := self.citations.get(target):
                 return f'<a class="cite-link" href="#ref-{key}" data-cite-key="{key}">{value}</a>'
             if anchor := self.targets.get(target):
+                if node.has("ltx_ref") and (resolved := self.target_numbers.get(target)):
+                    if node.first("ltx_ref_tag") is not None:
+                        value = "".join(
+                            self.inline(child, omit, table=table, ref_number=resolved) for child in node.children
+                        )
+                    else:
+                        formatted = format_ref_tag(compact(text(node)), resolved)
+                        if formatted is not None:
+                            value = formatted
                 return f'<a href="#{anchor}">{value}</a>'
             return value
         if node.tag == "cite" or node.has("ltx_cite"):
@@ -531,14 +586,21 @@ class Adapter:
             return " " + value + " "
         return value
 
-    def add(self, kind, node, section, subsection, *, label="", heading=None):
-        prefix = subsection or section or "front"
-        if kind in HEADINGS or kind in {"equation", "figure", "table"}:
-            for key in self.labels.get(node.attrs.get("id"), []):
+    def aux_number(self, *node_ids):
+        for node_id in node_ids:
+            if not node_id:
+                continue
+            for key in self.labels.get(node_id, []):
                 value = self.aux.get(key.removeprefix("LABEL:"), ("",))[0]
                 if re.fullmatch(r"[\w .-]+", value, flags=re.ASCII):
-                    label = value
-                    break
+                    return value
+        return ""
+
+    def add(self, kind, node, section, subsection, *, label="", heading=None, resolve_aux=True):
+        prefix = subsection or section or "front"
+        if resolve_aux and (kind in HEADINGS or kind in {"equation", "figure", "table"}):
+            if value := self.aux_number(node.attrs.get("id")):
+                label = value
         base = HEADINGS.get(kind, {"itemize": "list", "equation": "eq"}.get(kind, kind))
         if kind in HEADINGS:
             base += "-" + (ident(label) or slugify(text(heading, {"ltx_tag"}))[:110] or "untitled")
@@ -565,14 +627,21 @@ class Adapter:
         self.events.append((block, node, heading))
         return block
 
-    def bind(self, node, block_id):
-        if node_id := node.attrs.get("id"):
+    def bind_id(self, node_id, block_id):
+        if node_id:
             self.targets.setdefault(node_id, block_id)
 
-    def record_number(self, node, label):
-        if label:
-            for key in self.labels.get(node.attrs.get("id"), []):
+    def bind(self, node, block_id):
+        self.bind_id(node.attrs.get("id"), block_id)
+
+    def record_number_for_id(self, node_id, label):
+        if label and node_id:
+            self.target_numbers[node_id] = label
+            for key in self.labels.get(node_id, []):
                 self.reference_numbers[key.removeprefix("LABEL:")] = label
+
+    def record_number(self, node, label):
+        self.record_number_for_id(node.attrs.get("id"), label)
 
     def walk(self, parent, section, subsection, heading=None):
         pending = []
@@ -622,11 +691,28 @@ class Adapter:
                 node.tag == "math" and node.attrs.get("display") == "block"
             ):
                 flush()
-                block = self.add("equation", node, section, subsection, label=number(node))
-                for row in node.descendants():
-                    if row.has("ltx_equation"):
-                        self.bind(row, block["id"])
-                        self.record_number(row, number(row))
+                rows = equation_rows(node)
+                row_numbers = []
+                for row, row_ids in rows:
+                    raw = number(row)
+                    resolved = (self.aux_number(*row_ids) or raw) if raw else ""
+                    row_numbers.append(resolved)
+                first_num = next((value for value in row_numbers if value), "")
+                if not first_num and (raw_outer := number(node)):
+                    first_num = self.aux_number(node.attrs.get("id")) or raw_outer
+                block = self.add("equation", node, section, subsection, label=first_num, resolve_aux=False)
+                self.equation_row_numbers[block["id"]] = row_numbers
+                if outer_id := node.attrs.get("id"):
+                    outer_num = self.aux_number(outer_id) or first_num
+                    self.record_number_for_id(outer_id, outer_num)
+                for (row, row_ids), resolved in zip(rows, row_numbers):
+                    self.bind(row, block["id"])
+                    for row_id in row_ids:
+                        self.bind_id(row_id, block["id"])
+                        self.record_number_for_id(row_id, resolved)
+                for child in node.descendants():
+                    if child.has("ltx_equation") or child.tag == "tbody":
+                        self.bind(child, block["id"])
                 continue
             if node.tag == "figure" or node.has("ltx_figure") or node.has("ltx_table") or node.has("ltx_tabular"):
                 flush()
@@ -739,20 +825,26 @@ class Adapter:
         self.blocks.append(block)
 
     def equation(self, block, node):
-        rows = [n for n in node.descendants() if n.has("ltx_equation") and n.tag == "tr"] or [node]
+        rows = equation_rows(node)
+        resolved_numbers = self.equation_row_numbers.get(block["id"], [])
         lines = []
-        for row in rows:
+        kept_numbers = []
+        for idx, (row, _row_ids) in enumerate(rows):
             maths = [row] if row.tag == "math" else [n for n in row.descendants() if n.tag == "math"]
             parts = [self.math(math) for math in maths]
             if any(parts):
                 lines.append(" & ".join(parts))
+                kept_numbers.append(resolved_numbers[idx] if idx < len(resolved_numbers) else number(row))
         source = " \\\\ ".join(lines)
         if len(lines) > 1 or any(" & " in line for line in lines):
-            source = r"\begin{aligned}" + source + r"\end{aligned}"
+            env = "gathered" if node.has("ltx_eqn_gather") and not any(" & " in line for line in lines) else "aligned"
+            source = r"\begin{" + env + "}" + source + r"\end{" + env + "}"
         block["latex"] = source
-        numbers = [value for row in rows if (value := number(row))]
-        if len(numbers) > 1:
-            block["numbers"] = numbers
+        non_empty = [value for value in kept_numbers if value]
+        if len(non_empty) > 1:
+            block["numbers"] = non_empty
+        if len(lines) > 1 and non_empty:
+            block["rowNumbers"] = kept_numbers
 
     def figure(self, node):
         images = []

@@ -23,6 +23,10 @@ def normalize(text):
     return "".join(ch for ch in unicodedata.normalize("NFKD", text).casefold() if ch.isalnum())
 
 
+def prose_width(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in {"F", "W"} else 1 for ch in normalize(text))
+
+
 def plain(markup):
     markup = re.sub(r'<sup\b[^>]*\bdata-fn="[^"]+"[^>]*>.*?</sup>', "", markup, flags=re.S)
     return unescape(re.sub(r"<[^>]*>", "", markup))
@@ -59,7 +63,7 @@ def block_text(block):
     if block["type"] == "equation":
         return normalize(formula(block["latex"]))
     if block["type"] == "references":
-        return "references"
+        return normalized_markup(block.get("title") or "References")
     markup = block.get("html") or block.get("title") or " ".join(block.get("items", []))
     return normalized_markup(markup)
 
@@ -91,10 +95,18 @@ def read_lines(page):
 def detect_columns(lines, width):
     """Choose two columns when both halves carry prose and few lines span the gutter."""
     mid = width / 2
-    prose = [line for line in lines if len(normalize(line.text)) >= 22 and line.size >= 7]
+    prose = [line for line in lines if prose_width(line.text) >= 22 and line.size >= 7]
     left = [l for l in prose if l.rect.x1 <= mid + 2]
     right = [l for l in prose if l.rect.x0 >= mid - 2]
     wide = len(prose) - len(left) - len(right)
+    # The last column of a Chinese article may contain just a heading and a
+    # short bibliography entry. Require prose in the opposite column and a
+    # wide-character line starting near the gutter.
+    if len(left) >= 3 and len(right) < 2:
+        short_right = [l for l in lines if l.size >= 7 and l.rect.x0 >= mid - 2 and prose_width(l.text) >= 6]
+        if any(l.rect.x0 < mid + width * 0.09 and prose_width(l.text) >= 16 and
+               any(unicodedata.east_asian_width(c) == "W" for c in l.text) for l in short_right):
+            right = short_right
     if not prose or min(len(left), len(right)) < 2 or wide / len(prose) > 0.22:
         return 1
     shared_height = min(max(l.baseline for l in left), max(l.baseline for l in right)) - max(
@@ -137,13 +149,20 @@ def visual_order(lines, width, columns):
     return ordered
 
 
-CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*((?:[A-Z][.-]?)?[0-9]+(?:\.[0-9]+)*|[IVXLCDM]+)\b\s*[:.\-–—]?\s*(.*)",
-                     re.IGNORECASE)
+CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table|图|圖|表)\s*"
+                     r"((?:[A-Z][.-]?)?[0-9]+(?:[.-][0-9]+)*|[IVXLCDM]+)"
+                     r"(?![A-Z0-9_])\s*[:.。\-–—]?\s*(.*)", re.IGNORECASE | re.ASCII)
+
+
+def caption_match(text):
+    return CAPTION.match(unicodedata.normalize("NFKC", text))
+
+
 ROMAN = dict(zip("IVXLCDM", (1, 5, 10, 50, 100, 500, 1000)))
 
 
 def number_key(text):
-    upper = str(text).strip().upper()
+    upper = unicodedata.normalize("NFKC", str(text)).strip().upper()
     if upper and all(c in ROMAN for c in upper):
         nums = [ROMAN[c] for c in upper]
         return str(sum(-n if i + 1 < len(nums) and n < nums[i + 1] else n for i, n in enumerate(nums)))
@@ -174,7 +193,7 @@ def caption_box(lines, line, caption_text, caption_index):
         remaining = remaining[last.b + last.size:]
         return True
 
-    consume(CAPTION.match(line.text)[3])
+    consume(caption_match(line.text)[3])
     baseline, row_right = line.baseline, line.rect.x1
     for next_line in lines[caption_index + 1:]:
         if not remaining:
@@ -188,7 +207,7 @@ def caption_box(lines, line, caption_text, caption_index):
                 continue
         elif abs(r.x0 - line.rect.x0) > 10:
             continue
-        if CAPTION.match(next_line.text) or not consume(next_line.text):
+        if caption_match(next_line.text) or not consume(next_line.text):
             continue
         box |= r
         baseline, row_right = next_line.baseline, r.x1
@@ -210,7 +229,7 @@ def table_box(page, caption, drawings, lines, table_html):
     cells = {normalized_markup(x) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", table_html, re.S)}
     cells.discard("")
     expected_rows = table_html.count("<tr")
-    labels = [l for l in lines if CAPTION.match(l.text) and not caption.intersects(l.rect)]
+    labels = [l for l in lines if caption_match(l.text) and not caption.intersects(l.rect)]
     width = page.rect.width
     rules = sorted((d["rect"] for d in drawings if d["rect"].width > width * 0.10 and
                     d["rect"].height < 3 and horizontal_match(d["rect"], caption, 0)),
@@ -244,7 +263,7 @@ def table_box(page, caption, drawings, lines, table_html):
                 row_count = 1 + sum(b - a > 2.5 for a, b in zip(baselines, baselines[1:]))
                 if matching == 0 and (not cells or row_count < 2 or distance > 90):
                     continue
-                paragraphs = sum(l.rect.width > box.width * 0.72 and len(normalize(l.text)) > 55 and
+                paragraphs = sum(l.rect.width > box.width * 0.72 and prose_width(l.text) > 55 and
                                  normalize(l.text) not in cells for l in inside)
                 grouped_rules = sum(box.y0 <= r.y0 <= box.y1 and abs(r.x0 - first.x0) <= 8 and
                                     abs(r.x1 - first.x1) <= 8 for r in side)
@@ -325,12 +344,12 @@ def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False):
     for page_lines in pages:
         lines = sorted(page_lines, key=lambda line: (line.baseline, line.rect.x0))
         for i, line in enumerate(lines):
-            match = CAPTION.match(line.text)
-            if not match or number_key(match[2]) != number or (match[1].lower() == "table") != (kind == "table"):
+            match = caption_match(line.text)
+            if not match or number_key(match[2]) != number or (match[1].lower() in {"table", "表"}) != (kind == "table"):
                 continue
             opening = normalize(match[3])[:45]
             score = SequenceMatcher(None, opening, source[:len(opening)], autojunk=False).ratio() if opening else 0
-            if len(opening) >= 12 and source and score < 0.55:
+            if prose_width(opening) >= 12 and source and score < 0.55:
                 continue
             options.append((score, lines, i, line))
     for _, lines, i, line in sorted(options, key=lambda x: x[0], reverse=True):
@@ -505,8 +524,14 @@ def build_map(pdf, paper, layout="auto"):
                 continue
             algorithm = block.get("role") == "algorithm"
             heading = kind in {"section", "subsection", "subsubsection", "references"}
-            span = locate_text(stream, block_text(block), 0 if algorithm else cursor,
-                               heading, strict_heading=kind == "references")
+            if kind == "references":
+                # Older documents store only the block type. Match a whole heading line.
+                alternatives = (block_text(block), "references", "参考文献", "參考文獻", "bibliography")
+                spans_found = (locate_text(stream, title, cursor, True, strict_heading=True)
+                               for title in dict.fromkeys(alternatives))
+                span = min((hit for hit in spans_found if hit), default=None)
+            else:
+                span = locate_text(stream, block_text(block), 0 if algorithm else cursor, heading)
             if span is None:
                 unmatched[ident] = "Could not align text to the PDF"
                 continue

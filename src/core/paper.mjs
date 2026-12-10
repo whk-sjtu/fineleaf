@@ -27,7 +27,7 @@ export function paperBlocks(paper, {legacyFigures = false} = {}) {
   if (!Array.isArray(paper?.blocks) || !Array.isArray(paper.footnotes ?? []) ||
       !Array.isArray(paper.references ?? [])) throw Error('Invalid paper document');
   if (!['title','authors','affiliation'].every(k => typeof paper[k] === 'string')) throw Error('Invalid paper metadata');
-  if (!['slug','defaultLang'].every(k => paper[k] === undefined || typeof paper[k] === 'string')) throw Error('Invalid paper metadata');
+  if (!['slug','defaultLang','language'].every(k => paper[k] === undefined || typeof paper[k] === 'string')) throw Error('Invalid paper metadata');
   for (const r of paper.references ?? []) if (!Number.isInteger(r?.num) || typeof r.key !== 'string' || typeof r.text !== 'string') throw Error('Invalid reference');
   const ids = new Set();
   const blocks = paper.blocks.map(b => {

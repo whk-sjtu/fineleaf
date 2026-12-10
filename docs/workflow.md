@@ -89,9 +89,11 @@ Set `parser` in `paper.config.json`. Both `build` and `push-paper` accept a `--p
 
 | Setting | Behavior |
 |---|---|
-| `auto` | Checks `FINELEAF_LATEXML_BIN`, then `PATH`, then the user's local bin directory. Uses the built-in parser if no executable is found. |
+| `auto` | Checks `FINELEAF_LATEXML_BIN`, then `PATH`, then the user's local bin directory. Uses the built-in parser if the executable is missing or conversion fails for a manuscript declaring CTeX, xeCJK or CJK. The CLI reports the conversion error when it falls back. |
 | `latexml` | Requires LaTeXML-oxide and reports conversion errors. |
 | `builtin` | Uses Fineleaf's Python parser. This also keeps existing block IDs consistent when a new converter is installed. |
+
+For a Chinese manuscript, Fineleaf can infer `zh-CN` from the title. The built-in parser also recognizes the CTeX document classes. Set `"language": "zh-CN"` in the paper configuration for a bilingual manuscript with an English title. This controls manuscript typography and figure and table captions. Set `defaultLang` separately to choose the initial review interface language.
 
 LaTeXML-oxide is recommended for manuscripts with custom macros, local styles, theorems, algorithms, or TikZ. Review its diagnostics and the generated page before publishing. If the converter cannot render a figure, supplying the compiled PDF lets Fineleaf try to recover the artwork from the region near its caption. PyMuPDF is required for that recovery and for PDF figure files.
 

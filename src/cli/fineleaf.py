@@ -18,7 +18,7 @@ import urllib.request
 
 import latexml_adapter
 import watch
-from latex_parser import add_build_flags, build as build_builtin, load_config, write_json
+from latex_parser import add_build_flags, build as build_builtin, load_config, read_source, write_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -278,7 +278,21 @@ def build_paper(config):
     if parser == "latexml" and not binary:
         raise ValueError("latexml_oxide was not found. Install it or select --parser builtin.\n"
                          + latexml_adapter.install_recommendation())
-    paper, warnings = latexml_adapter.build(config, binary) if binary else build_builtin(config)
+    if binary:
+        try:
+            paper, warnings = latexml_adapter.build(config, binary)
+        except ValueError as error:
+            tex = config.get("tex")
+            if parser != "auto" or not tex or not tex.is_file():
+                raise
+            source = read_source(tex, missing_inputs={})
+            if not re.search(r"\\(?:documentclass|usepackage|RequirePackage)\s*(?:\[[^]]*\]\s*)?"
+                             r"\{[^{}]*(?:ctex|xeCJK|CJKutf8|CJK)[^{}]*\}", source):
+                raise
+            print(f"{error}. Using the built-in parser for this CJK manuscript.", file=sys.stderr)
+            paper, warnings = build_builtin(config)
+    else:
+        paper, warnings = build_builtin(config)
     for warning in warnings:
         print(warning, file=sys.stderr)
     return paper

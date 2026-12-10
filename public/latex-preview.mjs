@@ -2,6 +2,7 @@ const tableEnvironments = ['table', 'tabular', 'tabular*', 'tabularx'];
 const environments = new Set([...tableEnvironments, 'algorithm', 'algorithmic',
   'equation', 'equation*', 'align', 'align*', 'gather', 'gather*', 'itemize', 'enumerate']);
 const headingTags = {
+  chapter: ['h2', 'latex-preview-h2'],
   section: ['h2', 'latex-preview-h2'],
   subsection: ['h3', 'latex-preview-h3'],
   subsubsection: ['h4', 'latex-preview-h3'],

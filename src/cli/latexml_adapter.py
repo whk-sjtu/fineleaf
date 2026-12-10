@@ -11,13 +11,14 @@ import platform
 import re
 import shutil
 import subprocess
+import unicodedata
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 from latex_parser import (
     GRAPHIC_EXTENSIONS, Parser, SPACE, TableCell, TableRow, group, image_size, inline_math, merge_header_lines, plain,
-    css_color, phantom_html, read_aux, render_table_head, skip_space, slugify, write_json,
+    css_color, language_metadata, phantom_html, read_aux, render_table_head, skip_space, slugify, write_json,
 )
 
 
@@ -130,7 +131,8 @@ def ident(value):
 
 
 def number(node):
-    value = compact(text(node.first("ltx_tag")))
+    value = unicodedata.normalize("NFKC", compact(text(node.first("ltx_tag"))))
+    value = re.sub(r"^(?:图|圖|表)\s*(?=[0-9A-Z])", "", value)
     value = re.sub(r"^(?:appendix|chapter|section|fig(?:ure)?\.?|table|algorithm)\s+", "", value,
                    flags=re.I).strip(" .:()[]")
     return value if re.fullmatch(r"[\w .-]+", value, flags=re.ASCII) else ""
@@ -344,6 +346,7 @@ class Adapter:
         document = tree.first("ltx_document")
         if not document:
             raise ValueError("LaTeXML-oxide did not produce a document")
+        self.has_chapters = document.first("ltx_chapter") is not None
         self.index_entries(document)
         self.walk(document, "", "")
         self.render_events()
@@ -365,7 +368,7 @@ class Adapter:
         metadata = {key: self.config.get(key, value) for key, value in metadata.items()}
         return {
             **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
-            "defaultLang": self.config.get("defaultLang", self.config.get("default_lang", "en")),
+            **language_metadata(self.config, metadata["title"]),
             "blocks": self.blocks, "footnotes": self.footnotes, "references": self.references,
         }
 
@@ -578,6 +581,8 @@ class Adapter:
                 continue
 
             kind = next((kind for kind in HEADINGS if node.has(f"ltx_{kind}")), "")
+            if self.has_chapters and kind:
+                kind = "subsection" if kind == "section" else "subsubsection"
             if node.has("ltx_appendix") or node.has("ltx_chapter"):
                 kind = "section"
             if kind:
@@ -654,10 +659,10 @@ class Adapter:
             return
         panels = [child for child in node.descendants() if child.tag == "figure" and
                   (child.has("ltx_table") or any(
-                      c.tag == "figcaption" and re.match(r"Table\s", compact(text(c)), re.I)
+                      c.tag == "figcaption" and re.match(r"(?:Table\s|表\s*(?=\d))", compact(text(c)), re.I)
                       for c in child.elements()))]
         is_table = (node.has("ltx_table") or node.has("ltx_tabular") or
-                    caption is not None and bool(re.match(r"Table\s", compact(text(caption)), re.I)))
+                    caption is not None and bool(re.match(r"(?:Table\s|表\s*(?=\d))", compact(text(caption)), re.I)))
         if not caption and panels and not is_table:
             for panel in panels:
                 self.float_blocks(panel, section, subsection)
@@ -677,7 +682,8 @@ class Adapter:
             title = self.contents(heading, omit={"ltx_tag"})
             block.update(title=title, plain_title=plain(title))
         elif kind == "references":
-            pass
+            if title := compact(text(node.first("ltx_title"))):
+                block["title"] = escape(title)
         elif kind in {"abstract", "keywords", "paragraph"}:
             omit = {"ltx_title"}
             if block.get("role") == "algorithm":
@@ -1013,6 +1019,10 @@ def build(config, binary):
         search = [item for path in paths for item in ("--path", path)]
         convert(binary, ["--dest", xml, *bibliography, *search, "--", source],
                 output, tex.parent, "TeX conversion", warnings)
+        if config.get("parser", "auto") == "auto":
+            for warning in warnings:
+                if ": Error:" in warning and re.search(r"ctex|CJK|Fandol", warning, re.I):
+                    raise ValueError(warning)
         try:
             graphics, keys, labels = source_index(xml)
         except (OSError, ET.ParseError) as error:

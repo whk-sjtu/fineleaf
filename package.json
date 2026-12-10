@@ -28,7 +28,7 @@
     "build:worker": "node src/adapters/build-worker.mjs",
     "build:demo": "python3 demo/build_demo.py",
     "record:clips": "node demo/record_clips.mjs",
-    "test:browser": "node --test tests/test_figure_browser.mjs && node tests/test_browser.mjs",
+    "test:browser": "node --test tests/test_figure_browser.mjs tests/test_cjk_browser.mjs && node tests/test_browser.mjs",
     "test": "node --test tests/test_server.mjs tests/test_avatars.mjs tests/test_thread_writes.mjs && python3 -m unittest discover -s tests"
   }
 }

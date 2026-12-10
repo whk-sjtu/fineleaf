@@ -21,7 +21,11 @@ PARAGRAPH = re.compile(r"\n[ \t]*\n|\\par\b")
 SPACE = re.compile(r"\s+")
 # CTeX suppresses source line breaks between neighboring Chinese characters.
 HAN = r"\u3400-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
-CJK_LINE_BREAK = re.compile(rf"(?<=[{HAN}，。！？、；：])[^\S\n]*\n[^\S\n]*(?=[{HAN}])")
+CJK_LINE_BREAK = re.compile(rf"(?<=[{HAN}，。！？、；：）】》〉”’」』])"
+                            r"(?P<braces>}*)[ \t]*\n[ \t]*"
+                            rf"(?=[{HAN}（【《〈“‘「『])")
+CTEX_PACKAGES = {"ctexart", "ctexrep", "ctexbook", "ctex"}
+CJK_PACKAGES = CTEX_PACKAGES | {"xeCJK", "CJKutf8", "CJK"}
 HEADING = {"chapter": -1, "section": 0, "subsection": 1, "subsubsection": 2}
 MATH_ENVS = {"equation", "align", "gather", "multline", "displaymath", "eqnarray"}
 FLOAT_ENVS = {"figure", "table"}
@@ -30,7 +34,8 @@ STYLES = {"emph": "em", "textit": "em", "textsl": "em", "textbf": "strong", "tex
           "underline": "u", "textsuperscript": "sup", "textsubscript": "sub"}
 UNWRAP = {"text": 1, "textrm": 1, "textsf": 1, "textsc": 1, "mbox": 1,
           "url": 1, "href": 2, "textcolor": 2, "colorbox": 2, "foreignlanguage": 2}
-DROP = {"setCJKmainfont": 1, "setCJKsansfont": 1, "setCJKmonofont": 1, "setCJKfamilyfont": 2,
+DROP = {"setCJKmainfont": 1, "setCJKsansfont": 1, "setCJKmonofont": 1, "ctexset": 1,
+        "xeCJKsetup": 1, "CJKfamily": 1, "songti": 0, "heiti": 0, "kaishu": 0, "fangsong": 0,
         "label": 1, "hspace": 1, "vspace": 1, "rule": 2, "marginpar": 1, "color": 1,
         "footnotemark": 0, "index": 1, "citeindex": 1, "smallskip": 0, "medskip": 0,
         "bigskip": 0, "noindent": 0, "ignorespaces": 0, "centering": 0, "maketitle": 0, "newpage": 0,
@@ -580,19 +585,31 @@ def inline_math(expr):
 
 
 def slugify(text):
-    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    ascii_text = decomposed.encode("ascii", "ignore").decode().lower()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
-    if any(unicodedata.east_asian_width(c) in {"W", "F"} and c.isalpha() for c in text):
+    if any(unicodedata.east_asian_width(c) in {"W", "F"} and c.isalpha() for c in decomposed):
         digest = hashlib.sha256(unicodedata.normalize("NFC", text).encode()).hexdigest()[:12]
         return (slug[:80] or "u") + "-" + digest
     return slug
 
 
-def language_metadata(config, title, ctex=False):
-    # A Chinese document may be reviewed with either interface language.
-    letters = [c for c in title if c.isalpha()]
+def declared_packages(source):
+    return {name.strip() for _, _, (names,), _, _ in calls(source, {"documentclass", "usepackage", "RequirePackage"})
+            for name in names.split(",")}
+
+
+def chinese_text(text):
+    text = COMMAND.sub("", text)
+    letters = [c for c in text if c.isalpha()]
     han = sum("CJK UNIFIED IDEOGRAPH" in unicodedata.name(c, "") for c in letters)
-    chinese = ctex or (han and han * 2 >= len(letters) and not re.search("[ぁ-ヿ가-힣]", title))
+    return bool(han and han * 2 >= len(letters) and not re.search("[ぁ-ヿ가-힣]", text))
+
+
+def language_metadata(config, title, packages, heading):
+    chinese = bool(CTEX_PACKAGES & packages) or chinese_text(title)
+    if not title or CJK_PACKAGES & packages:
+        chinese = chinese or chinese_text(heading)
     language = config.get("language", "zh-CN" if chinese else "")
     if not isinstance(language, str):
         raise ValueError("Set language to a language tag such as zh-CN")
@@ -775,12 +792,14 @@ EVENTS = re.compile(
 )
 
 
-def block_events(source):
+def block_events(source, *, chapters=True):
     """Yield prose and structural blocks in source order."""
     cursor = search = 0
     while match := EVENTS.search(source, search):
         search = match.end()
         command, starred = match[1], bool(match[2])
+        if command == "chapter" and not chapters:
+            continue
         if match[0] in (r"\[", "$$"):
             close = r"\]" if match[0] == r"\[" else "$$"
             end = source.find(close, search)
@@ -1027,6 +1046,7 @@ class Parser:
     def inline(self, source, depth=0):
         if depth > 20:
             return html.escape(source)
+        source = CJK_LINE_BREAK.sub(r"\g<braces>", source)
         output, pos = [], 0
 
         def render(raw):
@@ -1056,7 +1076,7 @@ class Parser:
                 while stop < len(source) and source[stop] not in ("\\", "$", "{", "}"):
                     stop += 1
                 text = source[pos:stop].replace("~", "\u00a0").replace("\x60\x60", "“").replace("''", "”")
-                text = CJK_LINE_BREAK.sub("", text).replace("---", "—").replace("--", "–")
+                text = text.replace("---", "—").replace("--", "–")
                 output.append(html.escape(text))
                 pos = stop
                 continue
@@ -1089,6 +1109,12 @@ class Parser:
                 if end != -1:
                     output.append(html.escape(source[pos + 1:end]))
                     pos = end + 1
+                continue
+            if name == "setCJKfamilyfont":
+                # xeCJK accepts options both before and after the family name.
+                _, _, pos = arguments(source, pos, 1, tolerant=True)
+                _, _, pos = arguments(source, pos, 1, tolerant=True)
+                _, _, pos = arguments(source, pos, 0, 1, tolerant=True)
                 continue
             if name in INLINE_BUILTINS or name in self.drop or name in self.unwrap:
                 count = self.drop.get(name, self.unwrap.get(name, 2 if name in {"frac", "nicefrac"} else 1))
@@ -1308,11 +1334,12 @@ class Parser:
         if cache_key in self.figures:
             return self.figures[cache_key]
         ext = path.suffix.lower()
-        stem = re.sub(r"[^\w.-]", "-", path.stem, flags=re.ASCII).strip(".") or "figure"
-        if not path.stem.isascii():
-            # Relative names survive moving the manuscript to another checkout.
-            key = os.path.relpath(path, self.root) if path.is_relative_to(self.root) else path.name
-            code = hashlib.sha256((key + "\0" + clip).encode()).hexdigest()[:12]
+        normalized_stem = unicodedata.normalize("NFC", path.stem)
+        stem = re.sub(r"[^\w.-]", "-", normalized_stem, flags=re.ASCII).strip(".") or "figure"
+        key = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else path.name
+        digest = hashlib.sha256((unicodedata.normalize("NFC", key) + "\0" + clip).encode()).hexdigest()
+        if not normalized_stem.isascii():
+            code = digest[:12]
             stem = (stem.strip(".-")[:220] or "figure") + "-" + code
         output_ext = ".png" if ext == ".pdf" else ext
         if ext not in GRAPHIC_EXTENSIONS:
@@ -1321,7 +1348,7 @@ class Parser:
         stem = stem[:255 - len(output_ext)]
         filename = stem + output_ext
         if filename in self.used_filenames:
-            code = hashlib.sha256((str(path) + clip).encode()).hexdigest()[:10]
+            code = digest[:10]
             suffix = "-" + code
             index = 1
             while True:
@@ -1457,7 +1484,11 @@ class Parser:
         return "".join(parts)
 
     def parse(self):
-        events = list(block_events(self.body))
+        title = self.config.get("title", first_call(self.preamble, "title"))
+        heading = first_call(self.body, "chapter", "section")
+        language = language_metadata(self.config, title, declared_packages(self.preamble), heading)
+        chapters = language.get("language", "").lower().split("-")[0] == "zh"
+        events = list(block_events(self.body, chapters=chapters))
         self.number(events)
         has_chapters = any(block.kind == "chapter" for block in events)
         metadata = self.metadata()
@@ -1560,8 +1591,7 @@ class Parser:
             reference["text"] = plain(self.inline(reference["text"]))
         return {
             **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
-            **language_metadata(self.config, metadata["title"],
-                                first_call(self.preamble, "documentclass") in {"ctexart", "ctexrep", "ctexbook"}),
+            **language,
             "blocks": output, "footnotes": self.footnotes, "references": list(self.references.values()),
         }
 

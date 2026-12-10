@@ -93,7 +93,7 @@ Set `parser` in `paper.config.json`. Both `build` and `push-paper` accept a `--p
 | `latexml` | Requires LaTeXML-oxide and reports conversion errors. |
 | `builtin` | Uses Fineleaf's Python parser. This also keeps existing block IDs consistent when a new converter is installed. |
 
-For a Chinese manuscript, Fineleaf can infer `zh-CN` from the title. The built-in parser also recognizes the CTeX document classes. Set `"language": "zh-CN"` in the paper configuration for a bilingual manuscript with an English title. This controls manuscript typography and figure and table captions. Set `defaultLang` separately to choose the initial review interface language.
+For a Chinese manuscript, Fineleaf can infer `zh-CN` from the title. Both parsers recognize CTeX classes and the `ctex` package. A Chinese chapter or section heading also supplies a language hint when the title is missing or the document loads a CJK package. Chinese books and reports use chapter numbering. English reports retain the IDs each parser previously generated. Set `"language": "zh-CN"` in the paper configuration for a bilingual manuscript with an English title. This controls manuscript typography and figure and table captions. Set `defaultLang` separately to choose the initial review interface language.
 
 LaTeXML-oxide is recommended for manuscripts with custom macros, local styles, theorems, algorithms, or TikZ. Review its diagnostics and the generated page before publishing. If the converter cannot render a figure, supplying the compiled PDF lets Fineleaf try to recover the artwork from the region near its caption. PyMuPDF is required for that recovery and for PDF figure files.
 

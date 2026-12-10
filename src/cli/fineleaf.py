@@ -18,7 +18,7 @@ import urllib.request
 
 import latexml_adapter
 import watch
-from latex_parser import add_build_flags, build as build_builtin, calls, load_config, read_source, write_json
+from latex_parser import CJK_PACKAGES, add_build_flags, build as build_builtin, declared_packages, load_config, read_source, write_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -287,10 +287,7 @@ def build_paper(config):
                 raise
             if not isinstance(error, latexml_adapter.CJKConversionError):
                 source = read_source(tex, missing_inputs={})
-                packages = {name.strip() for _, _, (names,), _, _ in
-                            calls(source, {"documentclass", "usepackage", "RequirePackage"})
-                            for name in names.split(",")}
-                if not packages.intersection({"ctexart", "ctexrep", "ctexbook", "ctex", "xeCJK", "CJKutf8", "CJK"}):
+                if not CJK_PACKAGES.intersection(declared_packages(source)):
                     raise
             print(f"{error}. Using the built-in parser for this CJK manuscript.", file=sys.stderr)
             paper, warnings = build_builtin(config)

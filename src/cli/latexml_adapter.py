@@ -204,9 +204,14 @@ def normalize_math(source):
 
 
 def source_index(xml):
-    graphics, keys, labels = {}, {}, {}
+    graphics, keys, labels, packages = {}, {}, {}, set()
     with xml.open("rb") as stream:
-        for _, element in ET.iterparse(stream, events=("end",)):
+        for event, element in ET.iterparse(stream, events=("end", "pi")):
+            if event == "pi":
+                declaration = re.match(r'latexml (?:class|package)="([^"]+)"', element.text or "")
+                if declaration:
+                    packages.update(name.strip() for name in declaration[1].split(","))
+                continue
             tag = element.tag.removeprefix(LATEXML_NS)
             if node_id := element.get(XML_ID):
                 if tag == "graphics":
@@ -216,7 +221,7 @@ def source_index(xml):
                 if label := element.get("labels"):
                     labels[node_id] = label.split()
             element.clear()
-    return graphics, keys, labels
+    return graphics, keys, labels, packages
 
 
 class Graphics:
@@ -348,13 +353,14 @@ class Adapter:
         self.reference_numbers = {}
         self.events = []
 
-    def render(self, source):
+    def render(self, source, packages=frozenset()):
         tree = HTMLTree(source).root
         document = tree.first("ltx_document")
         if not document:
             raise ValueError("LaTeXML-oxide did not produce a document")
         title = compact(text(document.first("ltx_title_document"), {"ltx_note"}))
-        language = language_metadata(self.config, self.config.get("title", title))
+        heading = next((n for n in document.descendants() if n.has("ltx_title_chapter") or n.has("ltx_title_section")), None)
+        language = language_metadata(self.config, self.config.get("title", title), packages, text(heading, {"ltx_tag"}))
         self.has_chapters = (language.get("language", "").lower().split("-")[0] == "zh"
                              and document.first("ltx_chapter") is not None)
         self.index_entries(document)
@@ -1035,13 +1041,13 @@ def build(config, binary):
                 if ": Error:" in warning and CJK_DIAGNOSTIC.search(warning):
                     raise CJKConversionError(warning)
         try:
-            graphics, keys, labels = source_index(xml)
+            graphics, keys, labels, packages = source_index(xml)
         except (OSError, ET.ParseError) as error:
             raise ValueError(f"LaTeXML-oxide did not produce readable XML: {error}") from error
         convert(binary, ["--dest", html, "--mathtex", "--nodefaultresources", "--nocache",
                          "--nographicimages", "--sourcedirectory", tex.parent, *search, "--", xml],
                 output, tex.parent, "HTML conversion", warnings)
         adapter = Adapter(config, output, graphics, keys, labels)
-        paper = adapter.render(html.read_text(encoding="utf-8"))
+        paper = adapter.render(html.read_text(encoding="utf-8"), packages)
         write_json(config["out"], paper)
         return paper, warnings + adapter.warnings

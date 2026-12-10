@@ -149,13 +149,29 @@ def visual_order(lines, width, columns):
     return ordered
 
 
-CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table|图|圖|表)\s*"
-                     r"((?:[A-Z][.-]?)?[0-9]+(?:[.-][0-9]+)*|[IVXLCDM]+)"
-                     r"(?![A-Z0-9_])\s*[:.。\-–—]?\s*(.*)", re.IGNORECASE | re.ASCII)
+CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*((?:[A-Z][.-]?)?[0-9]+(?:\.[0-9]+)*|[IVXLCDM]+)"
+                     r"\b\s*[:.\-–—]?\s*(.*)", re.IGNORECASE)
+CJK_CAPTION = re.compile(r"^\s*(图|圖|表)\s*((?:[A-Z][.-]?)?[0-9]+(?:[.-][0-9]+)*|[IVXLCDM]+)"
+                         r"(?![A-Z0-9_])\s*[:.。\-–—]?\s*(.*)", re.IGNORECASE | re.ASCII)
 
 
 def caption_match(text):
-    return CAPTION.match(unicodedata.normalize("NFKC", text))
+    text = unicodedata.normalize("NFKC", text)
+    return CAPTION.match(text) or CJK_CAPTION.match(text)
+
+
+def caption_key(match):
+    return ("table" if match[1].lower() in {"table", "表"} else "figure", number_key(match[2]))
+
+
+def caption_score(match, source):
+    opening = normalize(match[3])[:45]
+    if not opening or not source:
+        return 0
+    score = SequenceMatcher(None, opening, source[:len(opening)], autojunk=False).ratio()
+    if score < 0.55 and (match.re is CJK_CAPTION or len(opening) >= 12):
+        return None
+    return score
 
 
 ROMAN = dict(zip("IVXLCDM", (1, 5, 10, 50, 100, 500, 1000)))
@@ -225,11 +241,21 @@ def horizontal_match(a, b, slack=20):
     return min(a.x1, b.x1) - max(a.x0, b.x0) > -slack
 
 
-def table_box(page, caption, drawings, lines, table_html):
+def table_box(page, caption, drawings, lines, table_html, captions):
     cells = {normalized_markup(x) for x in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", table_html, re.S)}
     cells.discard("")
     expected_rows = table_html.count("<tr")
-    labels = [l for l in lines if caption_match(l.text) and not caption.intersects(l.rect)]
+    labels = []
+    for line in lines:
+        match = caption_match(line.text)
+        if not match or caption.intersects(line.rect):
+            continue
+        # A Chinese sentence can start with an unpunctuated figure or table
+        # reference. Only use a matching manuscript caption to bound the table.
+        if match.re is CJK_CAPTION and not any(caption_score(match, source) is not None
+                                               for source in captions.get(caption_key(match), ())):
+            continue
+        labels.append(line)
     width = page.rect.width
     rules = sorted((d["rect"] for d in drawings if d["rect"].width > width * 0.10 and
                     d["rect"].height < 3 and horizontal_match(d["rect"], caption, 0)),
@@ -337,7 +363,7 @@ def figure_box(page, caption, drawings, lines, block, artwork_only=False):
     return box if artwork_only else box | caption
 
 
-def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False):
+def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False, captions=None):
     kind, number = block["type"], number_key(block.get("number", ""))
     source = normalized_markup(block.get("caption", ""))
     options = []
@@ -345,13 +371,10 @@ def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False):
         lines = sorted(page_lines, key=lambda line: (line.baseline, line.rect.x0))
         for i, line in enumerate(lines):
             match = caption_match(line.text)
-            if not match or number_key(match[2]) != number or (match[1].lower() in {"table", "表"}) != (kind == "table"):
-                continue
-            opening = normalize(match[3])[:45]
-            score = SequenceMatcher(None, opening, source[:len(opening)], autojunk=False).ratio() if opening else 0
-            if prose_width(opening) >= 12 and source and score < 0.55:
-                continue
-            options.append((score, lines, i, line))
+            if match and caption_key(match) == (kind, number):
+                score = caption_score(match, source)
+                if score is not None:
+                    options.append((score, lines, i, line))
     for _, lines, i, line in sorted(options, key=lambda x: x[0], reverse=True):
         page = doc[line.page]
         if line.page not in drawings_by_page:
@@ -359,7 +382,7 @@ def locate_float(doc, pages, block, drawings_by_page, *, artwork_only=False):
         drawings = drawings_by_page[line.page]
         caption = caption_box(lines, line, source, i)
         if kind == "table":
-            box = table_box(page, caption, drawings, lines, block.get("html", ""))
+            box = table_box(page, caption, drawings, lines, block.get("html", ""), captions or {})
         else:
             box = figure_box(page, caption, drawings, lines, block, artwork_only)
         if box is not None:
@@ -491,9 +514,14 @@ def build_map(pdf, paper, layout="auto"):
         blocks = paper["blocks"]
         drawings, mapped, unmatched = {}, {}, {}
         floats = defaultdict(list)
+        captions = defaultdict(list)
         for block in blocks:
             if block["type"] in {"figure", "table"}:
-                found = locate_float(doc, pages, block, drawings)
+                key = (block["type"], number_key(block.get("number", "")))
+                captions[key].append(normalized_markup(block.get("caption", "")))
+        for block in blocks:
+            if block["type"] in {"figure", "table"}:
+                found = locate_float(doc, pages, block, drawings, captions=captions)
                 if found:
                     page, rect = found
                     mapped[block["id"]] = [(page, 0, rect)]

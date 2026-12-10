@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src/cli"))
 import fineleaf
-from latex_parser import build, load_config
+from latex_parser import Parser, build, load_config, slugify
 
 try:
     import pymupdf as fitz
@@ -58,18 +59,69 @@ class ChinesePaperTests(unittest.TestCase):
                          ["中文摘要。", "字体，排版", "English abstract.", "正文。"])
         self.assertEqual(build(self.config)[0], paper)
 
+    def test_font_options_and_source_line_breaks(self):
+        self.tex.write_text(r"""
+\documentclass{article}\usepackage{ctex}\title{A bilingual report}
+\begin{document}
+\setCJKfamilyfont{zhsong}[BoldFont=X]{SimSun}\CJKfamily{zhsong}甲。
+\ctexset{section={format=\Large}}\xeCJKsetup{PunctStyle=plain}\songti\heiti\kaishu\fangsong
+\textbf{粗}
+体）”
+《中文书》
+（引言）
+正文。
+\end{document}""")
+        paper, _ = build(self.config)
+        self.assertEqual(paper["language"], "zh-CN")
+        self.assertEqual(paper["blocks"][0]["html"], "甲。 <strong>粗</strong>体）”《中文书》（引言）正文。")
+        self.assertEqual(slugify("ＡＢＣ"), "abc")
+
+    def test_english_report_keeps_builtin_block_ids(self):
+        self.tex.write_text(r"\documentclass{report}\title{Book}\begin{document}"
+                            r"\chapter{Methods}\section{Inputs}Text.\end{document}")
+        paper, _ = build(self.config)
+        self.assertEqual([b["id"] for b in paper["blocks"]], ["p-front-1", "sec-1", "p-sec-1-1"])
+        self.assertEqual(paper["defaultLang"], "en")
+
+    @unittest.skipUnless(fineleaf.latexml_adapter.find_binary(), "LaTeXML-oxide required")
+    def test_english_report_keeps_latexml_block_ids(self):
+        self.tex.write_text(r"\documentclass{report}\title{Book}\begin{document}\maketitle"
+                            r"\chapter{Methods}\section{Inputs}Text.\end{document}")
+        paper, _ = fineleaf.latexml_adapter.build(self.config, fineleaf.latexml_adapter.find_binary())
+        self.assertEqual([b["id"] for b in paper["blocks"]], ["sec-1", "sec-1.1", "p-sec-1.1-1"])
+
+    def test_language_hints_and_chapter_depth_in_both_backends(self):
+        adapter = fineleaf.latexml_adapter
+        markup = ('<article class="ltx_document"><h1 class="ltx_title_document">English title</h1>'
+                  '<section class="ltx_chapter"><h2 class="ltx_title ltx_title_chapter">背景</h2>'
+                  '<section class="ltx_section"><h3 class="ltx_title ltx_title_section">方法</h3>'
+                  '</section></section></article>')
+        for cls, package in [("ctexbook", ""), ("report", "ctex"), ("book", "CJKutf8")]:
+            with self.subTest(cls=cls, package=package):
+                declaration = r"\usepackage{" + package + "}" if package else ""
+                self.tex.write_text(r"\documentclass{" + cls + "}" + declaration + r"\title{English title}"
+                                    r"\begin{document}\chapter{背景}\section{方法}\end{document}")
+                xml = self.root / "paper.xml"
+                xml.write_text(f'<?latexml class="{cls}"?><?latexml package="{package}"?><document/>')
+                _, _, _, packages = adapter.source_index(xml)
+                converted = adapter.Adapter(self.config, self.root).render(markup, packages)
+                for paper in (build(self.config)[0], converted):
+                    self.assertEqual(paper["language"], "zh-CN")
+                    self.assertEqual([b["type"] for b in paper["blocks"]], ["section", "subsection"])
+
     def test_chinese_graphic_names_survive_reordering_and_relocation(self):
-        names = ["结果/测量.svg", "草稿/测量.svg", "图.版本.svg", "ascii.svg"]
+        names = ["模型/café图.svg", "a" * 220 + "图图.svg", "结果/测量.svg", "草稿/测量.svg", "图.版本.svg", "ascii.svg"]
         published = {}
         for i, order in enumerate((names, list(reversed(names)))):
             directory = self.root / str(i)
             directory.mkdir()
             figures = []
             for name in order:
-                path = directory / name
+                spelling = unicodedata.normalize("NFD" if i else "NFC", name)
+                path = directory / spelling
                 path.parent.mkdir(exist_ok=True)
                 path.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
-                figures.append(r"\begin{figure}\includegraphics{" + name + r"}\caption{" + name + r"}\end{figure}")
+                figures.append(r"\begin{figure}\includegraphics{" + spelling + r"}\caption{" + name + r"}\end{figure}")
             tex = directory / "paper.tex"
             tex.write_text(r"\begin{document}" + "".join(figures) + r"\end{document}")
             paper, warnings = build(load_config(directory / "paper.config.json", tex=tex))
@@ -77,10 +129,31 @@ class ChinesePaperTests(unittest.TestCase):
             assets = {b["caption"]: b["src"] for b in paper["blocks"]}
             self.assertEqual(len(set(assets.values())), len(names))
             self.assertTrue(all(re.fullmatch(r"figures/[\w-][\w.-]*\.svg", src, re.ASCII) for src in assets.values()))
+            self.assertTrue(all(len(Path(src).name) <= 255 for src in assets.values()))
             self.assertEqual(assets["ascii.svg"], "figures/ascii.svg")
             if published:
                 self.assertEqual(assets, published)
             published = assets
+
+    @unittest.skipUnless(fitz, "PyMuPDF required")
+    def test_clips_and_ascii_name_collision_preserve_both_assets(self):
+        with fitz.open() as doc:
+            page = doc.new_page(width=100, height=60)
+            page.draw_rect((0, 0, 100, 60), fill=(1, 0, 0))
+            doc.save(self.root / "模型.pdf")
+        output = self.config["figures_dir"]
+        parser = Parser(self.config, self.tex, "", output, [], None, None)
+        figure = parser.figure_asset("模型.pdf", "")
+        name = Path(figure["src"]).name
+        original = (output / name).read_bytes()
+        clipped = parser.figure_asset("模型.pdf", "trim=10 0 10 0,clip")
+        self.assertLess(clipped["width"], figure["width"])
+        self.assertEqual(parser.figure_asset("模型.pdf", ""), figure)
+        (self.root / name).write_bytes((output / Path(clipped["src"]).name).read_bytes())
+        other = parser.figure_asset(name, "")
+        self.assertEqual(len({asset["src"] for asset in (figure, clipped, other)}), 3)
+        self.assertEqual((output / name).read_bytes(), original)
+        self.assertEqual((output / Path(other["src"]).name).read_bytes(), (self.root / name).read_bytes())
 
     def test_auto_recovers_from_cjk_conversion_error_only_when_requested(self):
         self.tex.write_text(r"\documentclass{ctexrep}\begin{document}\chapter{方法}正文\end{document}")
@@ -106,6 +179,33 @@ class ChinesePaperTests(unittest.TestCase):
         for label, number, caption in [("图１．１：模型", "1.1", "模型"), ("图 1-1　实验", "1-1", "实验"),
                                        ("表2.1精度", "2.1", "精度"), ("表 1：测量", "1", "测量")]:
             self.assertEqual(caption_match(label).groups()[1:], (number, caption))
+
+    @unittest.skipUnless(fitz, "PyMuPDF required")
+    def test_single_column_table_and_figure_reference_in_prose(self):
+        prose = "图 3 所示的结果来自另外一组实验。"
+        wide = "本节说明测量方法并报告各项实验结果，随后讨论对应的误差来源。"
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=700)
+            for y, line in [(90, wide), (110, wide), (130, prose), (160, "表1：测量结果")]:
+                page.insert_text((100, y), line, fontsize=11, fontname="china-s")
+            for y in (170, 225):
+                page.draw_line((95, y), (470, y))
+            for x, y, line in [(105, 185, "样本"), (330, 185, "实验结果"),
+                               (105, 208, "图 3 所示"), (330, 208, "测试组记录的平均数")]:
+                page.insert_text((x, y), line, fontsize=11, fontname="china-s")
+            pdf = doc.tobytes()
+        table = {"id": "t", "type": "table", "number": "1", "caption": "测量结果",
+                 "html": "<table><tr><td>样本</td><td>实验结果</td></tr>"
+                         "<tr><td>图 3 所示</td><td>测试组记录的平均数</td></tr></table>"}
+        blocks = [{"id": "p", "type": "paragraph", "html": prose}, table,
+                  {"id": "f", "type": "figure", "number": "3", "caption": "模型结构"}]
+        mapping = build_map(pdf, {"blocks": blocks})
+        self.assertEqual(mapping["columns"], [1])
+        self.assertEqual([item["id"] for item in mapping["unmatched"]], ["f"])
+        rect = mapping["blocks"]["t"]["regions"][0]["rect"]
+        self.assertAlmostEqual(rect[2], 470 / 600, places=4)
+        self.assertAlmostEqual(rect[3], 225 / 700, places=4)
+        self.assertEqual(caption_match("Figure 1-2 methods").groups(), ("Figure", "1", "2 methods"))
 
     @unittest.skipUnless(fitz, "PyMuPDF required")
     def test_wrapped_prose_across_columns_and_pages(self):

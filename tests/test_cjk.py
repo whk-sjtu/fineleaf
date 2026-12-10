@@ -58,6 +58,30 @@ class ChinesePaperTests(unittest.TestCase):
                          ["中文摘要。", "字体，排版", "English abstract.", "正文。"])
         self.assertEqual(build(self.config)[0], paper)
 
+    def test_chinese_graphic_names_survive_reordering_and_relocation(self):
+        names = ["结果/测量.svg", "草稿/测量.svg", "图.版本.svg", "ascii.svg"]
+        published = {}
+        for i, order in enumerate((names, list(reversed(names)))):
+            directory = self.root / str(i)
+            directory.mkdir()
+            figures = []
+            for name in order:
+                path = directory / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+                figures.append(r"\begin{figure}\includegraphics{" + name + r"}\caption{" + name + r"}\end{figure}")
+            tex = directory / "paper.tex"
+            tex.write_text(r"\begin{document}" + "".join(figures) + r"\end{document}")
+            paper, warnings = build(load_config(directory / "paper.config.json", tex=tex))
+            self.assertFalse(warnings)
+            assets = {b["caption"]: b["src"] for b in paper["blocks"]}
+            self.assertEqual(len(set(assets.values())), len(names))
+            self.assertTrue(all(re.fullmatch(r"figures/[\w-][\w.-]*\.svg", src, re.ASCII) for src in assets.values()))
+            self.assertEqual(assets["ascii.svg"], "figures/ascii.svg")
+            if published:
+                self.assertEqual(assets, published)
+            published = assets
+
     def test_auto_recovers_from_cjk_conversion_error_only_when_requested(self):
         self.tex.write_text(r"\documentclass{ctexrep}\begin{document}\chapter{方法}正文\end{document}")
         with patch.object(fineleaf.latexml_adapter, "find_binary", return_value="oxide"), \
@@ -67,6 +91,15 @@ class ChinesePaperTests(unittest.TestCase):
             self.assertIn("fontset unavailable", diagnostics.getvalue())
             with self.assertRaisesRegex(ValueError, "fontset unavailable"):
                 fineleaf.build_paper({**self.config, "parser": "latexml"})
+
+    def test_auto_recovers_when_a_local_class_loads_ctex(self):
+        self.tex.write_text(r"\documentclass{thesis}\begin{document}\chapter{背景}正文\end{document}")
+        (self.root / "thesis.cls").write_text(r"\LoadClass{ctexrep}")
+        with patch.object(fineleaf.latexml_adapter, "find_binary", return_value="oxide"), \
+                patch.object(fineleaf.latexml_adapter, "convert",
+                             side_effect=lambda *args: args[-1].append("TeX conversion: Error: CTeX fontset")), \
+                redirect_stderr(StringIO()):
+            self.assertEqual(fineleaf.build_paper(self.config)["blocks"][0]["title"], "背景")
 
     @unittest.skipUnless(fitz, "PyMuPDF required")
     def test_caption_numbers(self):

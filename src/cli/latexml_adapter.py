@@ -32,6 +32,13 @@ IGNORED_TAGS = {"script", "style", "template", "nav"}
 HEADINGS = {"section": "sec", "subsection": "subsec", "subsubsection": "subsubsec"}
 
 
+CJK_DIAGNOSTIC = re.compile(r"ctex|CJK|Fandol", re.I)
+
+
+class CJKConversionError(ValueError):
+    """LaTeXML reported a CJK error, possibly from a local class or style."""
+
+
 def find_binary():
     candidates = (os.environ.get("FINELEAF_LATEXML_BIN"), "latexml_oxide",
                   str(Path.home() / ".local/bin/latexml_oxide"))
@@ -346,7 +353,10 @@ class Adapter:
         document = tree.first("ltx_document")
         if not document:
             raise ValueError("LaTeXML-oxide did not produce a document")
-        self.has_chapters = document.first("ltx_chapter") is not None
+        title = compact(text(document.first("ltx_title_document"), {"ltx_note"}))
+        language = language_metadata(self.config, self.config.get("title", title))
+        self.has_chapters = (language.get("language", "").lower().split("-")[0] == "zh"
+                             and document.first("ltx_chapter") is not None)
         self.index_entries(document)
         self.walk(document, "", "")
         self.render_events()
@@ -359,7 +369,6 @@ class Adapter:
         if not self.blocks:
             raise ValueError("LaTeXML-oxide did not produce any reviewable blocks")
 
-        title = compact(text(document.first("ltx_title_document"), {"ltx_note"}))
         names = (compact(text(n, {"ltx_note"})) for n in document.descendants() if n.has("ltx_personname"))
         affiliations = (compact(text(n, {"ltx_contact_name", "ltx_note"})) for n in document.descendants()
                         if n.has("ltx_role_affiliation") or n.has("ltx_affiliation"))
@@ -368,7 +377,7 @@ class Adapter:
         metadata = {key: self.config.get(key, value) for key, value in metadata.items()}
         return {
             **metadata, "slug": self.config.get("slug") or slugify(metadata["title"]) or "paper",
-            **language_metadata(self.config, metadata["title"]),
+            **language,
             "blocks": self.blocks, "footnotes": self.footnotes, "references": self.references,
         }
 
@@ -682,7 +691,8 @@ class Adapter:
             title = self.contents(heading, omit={"ltx_tag"})
             block.update(title=title, plain_title=plain(title))
         elif kind == "references":
-            if title := compact(text(node.first("ltx_title"))):
+            title = compact(text(node.first("ltx_title")))
+            if title and title != "References":
                 block["title"] = escape(title)
         elif kind in {"abstract", "keywords", "paragraph"}:
             omit = {"ltx_title"}
@@ -993,7 +1003,8 @@ def convert(binary, args, directory, cwd, stage, warnings):
     if result.returncode:
         detail = next((line for line in reversed(diagnostics) if line.startswith(("Fatal:", "Error:"))),
                       next(iter(result.stderr.splitlines()), "No diagnostics"))
-        raise ValueError(f"LaTeXML-oxide {stage} failed (exit {result.returncode}): {detail}")
+        error_type = CJKConversionError if CJK_DIAGNOSTIC.search(detail) else ValueError
+        raise error_type(f"LaTeXML-oxide {stage} failed (exit {result.returncode}): {detail}")
     warnings.extend(f"LaTeXML-oxide {stage}: {line}" for line in diagnostics)
 
 
@@ -1021,8 +1032,8 @@ def build(config, binary):
                 output, tex.parent, "TeX conversion", warnings)
         if config.get("parser", "auto") == "auto":
             for warning in warnings:
-                if ": Error:" in warning and re.search(r"ctex|CJK|Fandol", warning, re.I):
-                    raise ValueError(warning)
+                if ": Error:" in warning and CJK_DIAGNOSTIC.search(warning):
+                    raise CJKConversionError(warning)
         try:
             graphics, keys, labels = source_index(xml)
         except (OSError, ET.ParseError) as error:

@@ -18,7 +18,7 @@ import urllib.request
 
 import latexml_adapter
 import watch
-from latex_parser import add_build_flags, build as build_builtin, load_config, read_source, write_json
+from latex_parser import add_build_flags, build as build_builtin, calls, load_config, read_source, write_json
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -285,10 +285,13 @@ def build_paper(config):
             tex = config.get("tex")
             if parser != "auto" or not tex or not tex.is_file():
                 raise
-            source = read_source(tex, missing_inputs={})
-            if not re.search(r"\\(?:documentclass|usepackage|RequirePackage)\s*(?:\[[^]]*\]\s*)?"
-                             r"\{[^{}]*(?:ctex|xeCJK|CJKutf8|CJK)[^{}]*\}", source):
-                raise
+            if not isinstance(error, latexml_adapter.CJKConversionError):
+                source = read_source(tex, missing_inputs={})
+                packages = {name.strip() for _, _, (names,), _, _ in
+                            calls(source, {"documentclass", "usepackage", "RequirePackage"})
+                            for name in names.split(",")}
+                if not packages.intersection({"ctexart", "ctexrep", "ctexbook", "ctex", "xeCJK", "CJKutf8", "CJK"}):
+                    raise
             print(f"{error}. Using the built-in parser for this CJK manuscript.", file=sys.stderr)
             paper, warnings = build_builtin(config)
     else:

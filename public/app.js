@@ -1533,7 +1533,7 @@ import { initializeTheme } from './theme.mjs';
       } catch {}
     });
     root.querySelectorAll('.paper-eq-body').forEach((el) => {
-      const tex = el.getAttribute('data-latex');
+      const tex = el.getAttribute('data-render-latex') || el.getAttribute('data-latex');
       if (!tex || el.dataset.rendered) return;
       try {
         el.innerHTML = window.katex.renderToString(tex, { throwOnError: false, displayMode: true });
@@ -1588,10 +1588,16 @@ import { initializeTheme } from './theme.mjs';
         bodyParts.push(`<${tag} class="paper-list"${anchor} data-block-id="${b.id}" data-sub="${currentSub}">${lis}</${tag}>`);
       } else if (b.type === 'equation') {
         const idAttr = b.anchor ? `id="${b.anchor}"` : '';
-        const numHtml = b.number ? `<span class="paper-eq-num">(${b.number})</span>` : '';
+        const tagged = Array.isArray(b.rows) && b.rows.length > 1 && b.rows.some(r => r.number);
+        const env = b.latex.trimStart().startsWith('\\begin{gathered}') ? 'gather' : 'align';
+        const renderLatex = tagged
+          ? `\\begin{${env}}${b.rows.map(r => r.latex + (r.number ? ` \\tag{${r.number}}` : ' \\notag')).join(' \\\\ ')}\\end{${env}}`
+          : '';
+        const renderAttr = tagged ? ` data-render-latex="${escapeHtml(renderLatex)}"` : '';
+        const numHtml = !tagged && b.number ? `<span class="paper-eq-num">(${escapeHtml(b.number)})</span>` : '';
         bodyParts.push(`
-          <div class="paper-eq" ${idAttr} data-block-id="${b.id}">
-            <div class="paper-eq-body" data-latex="${escapeHtml(b.latex)}">$$${escapeHtml(b.latex)}$$</div>
+          <div class="paper-eq${tagged ? ' paper-eq-tagged' : ''}" ${idAttr} data-block-id="${b.id}">
+            <div class="paper-eq-body" data-latex="${escapeHtml(b.latex)}"${renderAttr}>$$${escapeHtml(b.latex)}$$</div>
             ${numHtml}
           </div>`);
       } else if (b.type === 'figure') {

@@ -638,3 +638,55 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(set(mapping["blocks"]), {b["id"] for b in paper["blocks"]})
             self.assertEqual([mapping["blocks"][key]["regions"][0]["page"] for key in tail[-5:]],
                              [10, 13, 13, 14, 15])
+
+    def test_multiline_equations_aux_override_and_mixed_notag(self):
+        tex = self.root / "main.tex"
+        tex.write_text(r"""
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\section{Method}
+See \eqref{eq:mix}, \eqref{eq:a1}, \eqref{eq:a2}, \eqref{eq:a3}.
+\begin{align}
+m_1 &= 1 \label{eq:mix} \\
+m_2 &= 2 \notag
+\end{align}
+\begin{align}
+a &= \begin{cases} 1 & x>0 \\ 0 & x \le 0 \end{cases} \label{eq:a1} \\[4pt]
+b &= 2 \label{eq:a2} \\
+c &= 3 \label{eq:a3} \\[4pt]
+\end{align}
+\begin{equation}
+z = 9 \tag{$\dagger$}
+\end{equation}
+\begin{align*}
+u &= 1 \\
+v &= 2
+\end{align*}
+\begin{table}
+\caption{Notation}
+\begin{tabular}{ll}
+Row 2 & Eq. \eqref{eq:a2} \\
+\end{tabular}
+\end{table}
+\end{document}
+""")
+        aux = self.root / "main.aux"
+        aux.write_text("\n".join([
+            r"\newlabel{eq:mix}{{3}{1}{}{equation.0.3}{}}",
+            r"\newlabel{eq:a1}{{17}{2}{}{equation.0.17}{}}",
+            r"\newlabel{eq:a2}{{18}{2}{}{equation.0.18}{}}",
+            r"\newlabel{eq:a3}{{19}{2}{}{equation.0.19}{}}",
+        ]))
+        config = load_config(self.root / "paper.config.json", tex=tex)
+        paper, _ = build({**config, "aux": aux})
+        blocks = {b["id"]: b for b in paper["blocks"]}
+        self.assertEqual([r["number"] for r in blocks["eq-3"]["rows"]], ["3", ""])
+        self.assertEqual(blocks["eq-17"]["numbers"], ["17", "18", "19"])
+        self.assertEqual([r["number"] for r in blocks["eq-17"]["rows"]], ["17", "18", "19"])
+        self.assertFalse(blocks["eq-17"]["latex"].endswith(r"\\[4pt]\end{aligned}"))
+        self.assertEqual(blocks["eq-star"]["number"], "")
+        self.assertEqual(blocks["eq-star-2"]["number"], "")
+        self.assertNotIn("rows", blocks["eq-star-2"])
+        self.assertIn('href="#eq-17"', blocks["table-1"]["html"])
+        self.assertIn("(18)", blocks["table-1"]["html"])

@@ -161,10 +161,10 @@ def calls(source, names, count=1):
 
 def top_split(source, delimiter):
     parts = []
-    start = pos = depth = 0
+    start = pos = depth = env = 0
     while pos < len(source):
         char = source[pos]
-        if depth == 0 and source.startswith(delimiter, pos):
+        if depth == 0 and env == 0 and source.startswith(delimiter, pos):
             parts.append(source[start:pos])
             pos += len(delimiter)
             if delimiter == r"\\":
@@ -173,10 +173,14 @@ def top_split(source, delimiter):
                 _, pos = group(source, pos, "[", "]")
             start = pos
         elif char == "\\":
-            pos += 2
+            if match := re.match(r"\\(begin|end)\s*\{[^}]+\}", source[pos:]):
+                env = max(0, env + (1 if match[1] == "begin" else -1))
+                pos += match.end()
+            else:
+                pos += 2
         else:
             if char in "{}":
-                depth += 1 if char == "{" else -1
+                depth = max(0, depth + (1 if char == "{" else -1))
             pos += 1
     return [*parts, source[start:]]
 
@@ -1279,18 +1283,28 @@ class Parser:
             elif kind == "equation":
                 starred, env = block.options
                 rows = top_split(block.raw, r"\\") if env in {"align", "gather", "eqnarray"} else [block.raw]
-                numbers = []
+                row_numbers = []
                 for row in filter(str.strip, rows):
-                    tag = first_call(row, "tag")
-                    if not starred and not re.search(r"\\(?:notag|nonumber)\b", row) and not tag:
+                    raw_tag = first_call(row, "tag").strip()
+                    tag = raw_tag if re.fullmatch(r"[\w .-]+", raw_tag, re.ASCII) else ""
+                    unnumbered = starred or bool(re.search(r"\\(?:notag|nonumber)\b", row))
+                    if not unnumbered and not raw_tag:
                         floats[kind] += 1
                         tag = (chapter + "." if chapter else "") + str(floats[kind])
+                    row_labels = [label for _, _, (label,), _, _ in calls(row, {"label"})]
                     if tag:
-                        numbers.append(tag)
-                    for _, _, (label,), _, _ in calls(row, {"label"}):
-                        self.labels[label] = (tag, "", kind)
+                        for label in row_labels:
+                            if label in self.aux:
+                                candidate = self.aux[label][0]
+                                if re.fullmatch(r"[\w .-]+", candidate, re.ASCII):
+                                    tag = candidate
+                                    break
+                    row_numbers.append(tag or "")
+                    for label in row_labels:
+                        self.labels[label] = (tag or "", "", kind)
+                numbers = [n for n in row_numbers if n]
                 block.number = numbers[0] if numbers else ""
-                block.options = (*block.options, numbers)
+                block.options = (*block.options, numbers, row_numbers)
                 safe_number = re.sub(r"[^\w.:-]", "-", block.number, flags=re.ASCII)
                 block.id = "eq-" + (safe_number or "star")
             else:
@@ -1310,12 +1324,10 @@ class Parser:
             for label in label_values:
                 previous = self.labels.get(label, (block.number, "", kind))
                 self.labels[label] = (previous[0], block.anchor, kind)
-            if label_values and label_values[0] in self.aux and kind in HEADING.keys() | FLOAT_ENVS | {"equation"}:
+            if label_values and label_values[0] in self.aux and kind in HEADING.keys() | FLOAT_ENVS:
                 candidate = self.aux[label_values[0]][0]
                 if re.fullmatch(r"[\w .-]+", candidate, re.ASCII):
                     block.number = candidate
-                    if kind == "equation":
-                        block.options[2][:1] = [candidate]
 
     def figure_asset(self, name, options):
         name = name.strip()
@@ -1552,17 +1564,21 @@ class Parser:
                     continue
                 fields = {"html": self.inline(raw)}
             elif kind == "equation":
-                cooked = re.sub(r"\\(?:label|tag)\*?\s*\{[^{}]*\}|\\(?:notag|nonumber)\b", "", raw)
-                latex = self.math(cooked)
+                strip_meta = lambda s: self.math(re.sub(r"\\(?:label|tag)\*?\s*\{[^{}]*\}|\\(?:notag|nonumber)\b", "", s))
+                latex = strip_meta(raw)
                 env = block.options[1]
                 if env in {"align", "gather", "eqnarray", "multline"}:
-                    if latex.endswith(r"\\"):
-                        latex = latex[:-2].rstrip()
+                    latex = re.sub(r"\\\\\*?(?:\s*\[[^\]]*\])?\s*$", "", latex).rstrip()
                     layout = "gathered" if env == "gather" else "aligned"
                     latex = r"\begin{" + layout + "}" + latex + r"\end{" + layout + "}"
                 fields = {"number": block.number, "latex": latex, "anchor": block.anchor}
                 if len(block.options[2]) > 1:
                     fields["numbers"] = block.options[2]
+                if env in {"align", "gather", "eqnarray"} and len(block.options[3]) > 1 and block.options[2]:
+                    raw_rows = [r for r in top_split(raw, r"\\") if r.strip()]
+                    if len(raw_rows) == len(block.options[3]):
+                        fields["rows"] = [{"latex": strip_meta(r), "number": n}
+                                          for r, n in zip(raw_rows, block.options[3])]
             elif kind == "itemize":
                 markers = list(calls(raw, {"item"}, 0))
                 items = [self.inline(raw[end:markers[i + 1][3] if i + 1 < len(markers) else len(raw)])

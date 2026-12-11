@@ -1407,3 +1407,66 @@ test('a legacy figure basename can be restored, annotated and replaced on upgrad
   await expect(await sync('/api/sync/paper', {body: {paper_data: legacy}}), 400, 'ERR_PAPER');
   await expect(await sync('/api/sync/paper', {body: {paper_data: paper}}));
 });
+
+test('multiline equation rows validate, render per-row KaTeX tags, and refresh paperHash on number-only sync', async t => {
+  const vm = await import('node:vm');
+  const katexSource = await readFile(new URL('../public/katex/katex.min.js', import.meta.url), 'utf8');
+  const ctx = { window: {}, document: { compatMode: 'CSS1Compat' } };
+  ctx.self = ctx.window;
+  ctx.globalThis = ctx;
+  vm.runInNewContext(katexSource, ctx);
+  const katex = ctx.self.katex;
+
+  const renderTagged = b => {
+    const env = b.latex.trimStart().startsWith('\\begin{gathered}') ? 'gather' : 'align';
+    return `\\begin{${env}}${b.rows.map(r => r.latex + (r.number ? ` \\tag{${r.number}}` : ' \\notag')).join(' \\\\ ')}\\end{${env}}`;
+  };
+  for (const { block, tags } of [
+    { block: { latex: '\\begin{aligned}a & =1 \\\\ b & =2\\end{aligned}', rows: [{ latex: 'a & =1', number: '17' }, { latex: 'b & =2', number: '18' }] }, tags: ['17', '18'] },
+    { block: { latex: '\\begin{aligned}m_1 & =1 \\\\ m_2 & =2\\end{aligned}', rows: [{ latex: 'm_1 & =1', number: '3' }, { latex: 'm_2 & =2', number: '' }] }, tags: ['3'] },
+    { block: { latex: '\\begin{gathered}g_1 = 1 \\\\ g_2 = 2\\end{gathered}', rows: [{ latex: 'g_1 = 1', number: '20' }, { latex: 'g_2 = 2', number: '21' }] }, tags: ['20', '21'] },
+  ]) {
+    const html = katex.renderToString(renderTagged(block), { displayMode: true, throwOnError: true });
+    assert.ok(html.includes('class="tag"'));
+    for (const tag of tags) assert.ok(html.includes(`>${tag}<`));
+  }
+
+  const baseDoc = {
+    title: 'Eq Test', authors: 'A', affiliation: 'B',
+    blocks: [
+      { id: 'p-1', type: 'paragraph', html: 'See (<a href="#eq-17">17</a>).' },
+      { id: 'eq-2', type: 'equation', anchor: 'eq-2', number: '2', latex: 'x = 1' },
+      { id: 'eq-17', type: 'equation', anchor: 'eq-17', number: '17', numbers: ['17', '18'],
+        rows: [{ latex: 'a &= 1', number: '17' }, { latex: 'b &= 2', number: '18' }],
+        latex: '\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}' },
+    ],
+  };
+  const projected = paperBlocks(baseDoc);
+  assert.equal(projected.find(b => b.id === 'eq-2').text, '$x = 1$ (2)');
+  assert.equal(projected.find(b => b.id === 'eq-17').text, '$\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}$');
+  assert.throws(() => paperBlocks({
+    ...baseDoc,
+    blocks: [{ id: 'eq-bad', type: 'equation', number: '1', rows: [{ latex: 'x', number: '\\evil' }], latex: 'x' }],
+  }), /Invalid equation/);
+
+  const { sync, call } = fixture(t, 'none', {}, { seedPaper: baseDoc });
+  const { token } = await expect(await call('/api/auth/guest', { method: 'POST' }));
+  const auth = { headers: { Authorization: 'Bearer ' + token } };
+  const initialState = await expect(await call('/api/state', auth));
+  const updatedDoc = {
+    ...baseDoc,
+    blocks: [
+      baseDoc.blocks[0], baseDoc.blocks[1],
+      { ...baseDoc.blocks[2], numbers: ['17', '19'], rows: [{ latex: 'a &= 1', number: '17' }, { latex: 'b &= 2', number: '19' }] },
+    ],
+  };
+  const pushed = await expect(await sync('/api/sync/paper', { body: { paper_data: updatedDoc } }));
+  assert.notEqual(pushed.paperHash, initialState.paperHash);
+  const nextState = await expect(await call('/api/state', {
+    headers: { Authorization: 'Bearer ' + token, 'X-Fineleaf-Known-State': initialState.epoch + ':' + initialState.version },
+  }));
+  assert.equal(nextState.paperHash, pushed.paperHash);
+  const paperResp = await call('/api/paper', auth);
+  assert.equal(paperResp.headers.get('X-Paper-Hash'), pushed.paperHash);
+  assert.deepEqual((await paperResp.json()).blocks.find(b => b.id === 'eq-17').rows.map(r => r.number), ['17', '19']);
+});

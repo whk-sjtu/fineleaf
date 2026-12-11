@@ -1,6 +1,8 @@
-import { equationRenderInfo, validEquationNumber } from './equations.mjs';
 import { figureType } from './figure-names.mjs';
 import { projection } from './anchors.mjs';
+
+const validNum = v => typeof v === 'string' && /^[\w .-]*$/.test(v);
+const hasEquationRows = b => Array.isArray(b.rows) && b.rows.length > 1 && b.rows.some(r => r.number);
 
 const safeId = /^[\w.:-]+$/;
 export const validId = id => typeof id === 'string' && safeId.test(id) && id.length <= 160;
@@ -37,8 +39,9 @@ export function paperBlocks(paper, {legacyFigures = false} = {}) {
     if (['section','subsection','subsubsection'].includes(b.type) && (typeof b.number !== 'string' || typeof b.title !== 'string' ||
         typeof b.plain_title !== 'string' || !validId(b.anchor))) throw Error('Invalid section');
     if (b.type === 'equation' && (typeof b.latex !== 'string' ||
-        (b.numbers !== undefined && (!Array.isArray(b.numbers) || !b.numbers.every(validEquationNumber))) ||
-        (b.rowNumbers !== undefined && (!Array.isArray(b.rowNumbers) || !b.rowNumbers.every(validEquationNumber))))) {
+        (b.numbers !== undefined && (!Array.isArray(b.numbers) || !b.numbers.every(validNum))) ||
+        (b.rows !== undefined && (!Array.isArray(b.rows) ||
+          !b.rows.every(r => r && typeof r.latex === 'string' && validNum(r.number)))))) {
       throw Error('Invalid equation');
     }
     ids.add(b.id);
@@ -52,11 +55,9 @@ export function paperBlocks(paper, {legacyFigures = false} = {}) {
       case 'itemize':
         if (!Array.isArray(b.items) || (b.ordered !== undefined && typeof b.ordered !== 'boolean')) throw Error('Invalid list');
         value = b.items.map(plain).join(''); break;
-      case 'equation': {
-        const { inlineTags } = equationRenderInfo(b);
-        value = '$' + b.latex + '$' + (!inlineTags && b.number ? ' (' + b.number + ')' : '');
+      case 'equation':
+        value = '$' + b.latex + '$' + (!hasEquationRows(b) && b.number ? ' (' + b.number + ')' : '');
         break;
-      }
       case 'figure':
         validateImage(b, legacyFigures);
         if (b.images !== undefined) {

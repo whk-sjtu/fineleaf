@@ -374,19 +374,19 @@ By \cite{source}, $\NN{2}$.
         paper = converter.render(html)
         blocks = {block["id"]: block for block in paper["blocks"]}
         self.assertEqual(blocks["eq-2"]["number"], "2")
-        self.assertNotIn("rowNumbers", blocks["eq-2"])
+        self.assertNotIn("rows", blocks["eq-2"])
         self.assertEqual(blocks["eq-star"]["number"], "")
-        self.assertNotIn("rowNumbers", blocks["eq-star"])
+        self.assertNotIn("rows", blocks["eq-star"])
         self.assertEqual(blocks["eq-3"]["number"], "3")
-        self.assertEqual(blocks["eq-3"]["rowNumbers"], ["3", ""])
+        self.assertEqual([r["number"] for r in blocks["eq-3"]["rows"]], ["3", ""])
         self.assertNotIn("numbers", blocks["eq-3"])
         self.assertEqual(blocks["eq-17"]["number"], "17")
         self.assertEqual(blocks["eq-17"]["numbers"], ["17", "18", "19"])
-        self.assertEqual(blocks["eq-17"]["rowNumbers"], ["17", "18", "19"])
+        self.assertEqual([r["number"] for r in blocks["eq-17"]["rows"]], ["17", "18", "19"])
         self.assertEqual(blocks["eq-21"]["number"], "21")
-        self.assertEqual(blocks["eq-21"]["rowNumbers"], ["", "21"])
+        self.assertEqual([r["number"] for r in blocks["eq-21"]["rows"]], ["", "21"])
         self.assertEqual(blocks["eq-star-2"]["number"], "")
-        self.assertNotIn("rowNumbers", blocks["eq-star-2"])
+        self.assertNotIn("rows", blocks["eq-star-2"])
 
         prose = blocks["p-sec-1-1"]["html"]
         for expected in [
@@ -475,15 +475,15 @@ Sub2 & Eq. \eqref{eq:sub2} \\
         ]))
         paper, _ = adapter.build({**self.config, "aux": aux}, adapter.find_binary())
         blocks = {block["id"]: block for block in paper["blocks"]}
-        self.assertEqual(blocks["eq-3"]["rowNumbers"], ["3", ""])
+        self.assertEqual([r["number"] for r in blocks["eq-3"]["rows"]], ["3", ""])
         self.assertEqual(blocks["eq-17"]["numbers"], ["17", "18", "19"])
-        self.assertEqual(blocks["eq-17"]["rowNumbers"], ["17", "18", "19"])
-        self.assertEqual(blocks["eq-20"]["rowNumbers"], ["20", "21"])
+        self.assertEqual([r["number"] for r in blocks["eq-17"]["rows"]], ["17", "18", "19"])
+        self.assertEqual([r["number"] for r in blocks["eq-20"]["rows"]], ["20", "21"])
         self.assertTrue(blocks["eq-20"]["latex"].startswith(r"\begin{gathered}"))
         self.assertEqual(blocks["eq-22a"]["numbers"], ["22a", "22b"])
-        self.assertEqual(blocks["eq-22a"]["rowNumbers"], ["22a", "22b"])
+        self.assertEqual([r["number"] for r in blocks["eq-22a"]["rows"]], ["22a", "22b"])
         self.assertEqual(blocks["eq-star-2"]["number"], "")
-        self.assertNotIn("rowNumbers", blocks["eq-star-2"])
+        self.assertNotIn("rows", blocks["eq-star-2"])
         prose = blocks["p-sec-1-1"]["html"]
         for expected in [
             '<a href="#eq-2">2</a>',

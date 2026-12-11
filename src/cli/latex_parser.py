@@ -161,10 +161,10 @@ def calls(source, names, count=1):
 
 def top_split(source, delimiter):
     parts = []
-    start = pos = depth = 0
+    start = pos = depth = env = 0
     while pos < len(source):
         char = source[pos]
-        if depth == 0 and source.startswith(delimiter, pos):
+        if depth == 0 and env == 0 and source.startswith(delimiter, pos):
             parts.append(source[start:pos])
             pos += len(delimiter)
             if delimiter == r"\\":
@@ -173,10 +173,14 @@ def top_split(source, delimiter):
                 _, pos = group(source, pos, "[", "]")
             start = pos
         elif char == "\\":
-            pos += 2
+            if match := re.match(r"\\(begin|end)\s*\{[^}]+\}", source[pos:]):
+                env = max(0, env + (1 if match[1] == "begin" else -1))
+                pos += match.end()
+            else:
+                pos += 2
         else:
             if char in "{}":
-                depth += 1 if char == "{" else -1
+                depth = max(0, depth + (1 if char == "{" else -1))
             pos += 1
     return [*parts, source[start:]]
 
@@ -865,47 +869,6 @@ def block_events(source, *, chapters=True):
         yield Block("prose", source[cursor:])
 
 
-def split_equation_rows(source):
-    rows = []
-    start = 0
-    brace_depth = 0
-    env_depth = 0
-    i = 0
-    length = len(source)
-    while i < length:
-        ch = source[i]
-        if ch == "\\":
-            nxt = source[i + 1:i + 2]
-            if nxt == "\\":
-                if brace_depth == 0 and env_depth == 0:
-                    end = i + 2
-                    if source[end:end + 1] == "*":
-                        end += 1
-                    if spacing := re.match(r"\s*\[[^\]]*\]", source[end:]):
-                        end += spacing.end()
-                    rows.append(source[start:i])
-                    start = end
-                    i = end
-                    continue
-                i += 2
-                continue
-            if env := re.match(r"\\(begin|end)\s*\{([^}]+)\}", source[i:]):
-                env_depth += 1 if env[1] == "begin" else -1
-                if env_depth < 0:
-                    env_depth = 0
-                i += env.end()
-                continue
-            i += 2 if nxt else 1
-            continue
-        if ch == "{":
-            brace_depth += 1
-        elif ch == "}" and brace_depth > 0:
-            brace_depth -= 1
-        i += 1
-    rows.append(source[start:])
-    return rows
-
-
 def read_aux(path, seen=None):
     if not path or not path.is_file():
         return {}
@@ -1319,7 +1282,7 @@ class Parser:
                 block.id = f"{kind}-{block.number}"
             elif kind == "equation":
                 starred, env = block.options
-                rows = split_equation_rows(block.raw) if env in {"align", "gather", "eqnarray"} else [block.raw]
+                rows = top_split(block.raw, r"\\") if env in {"align", "gather", "eqnarray"} else [block.raw]
                 row_numbers = []
                 for row in filter(str.strip, rows):
                     raw_tag = first_call(row, "tag").strip()
@@ -1601,8 +1564,8 @@ class Parser:
                     continue
                 fields = {"html": self.inline(raw)}
             elif kind == "equation":
-                cooked = re.sub(r"\\(?:label|tag)\*?\s*\{[^{}]*\}|\\(?:notag|nonumber)\b", "", raw)
-                latex = self.math(cooked)
+                strip_meta = lambda s: self.math(re.sub(r"\\(?:label|tag)\*?\s*\{[^{}]*\}|\\(?:notag|nonumber)\b", "", s))
+                latex = strip_meta(raw)
                 env = block.options[1]
                 if env in {"align", "gather", "eqnarray", "multline"}:
                     latex = re.sub(r"\\\\\*?(?:\s*\[[^\]]*\])?\s*$", "", latex).rstrip()
@@ -1611,8 +1574,11 @@ class Parser:
                 fields = {"number": block.number, "latex": latex, "anchor": block.anchor}
                 if len(block.options[2]) > 1:
                     fields["numbers"] = block.options[2]
-                if len(block.options[3]) > 1 and block.options[2]:
-                    fields["rowNumbers"] = block.options[3]
+                if env in {"align", "gather", "eqnarray"} and len(block.options[3]) > 1 and block.options[2]:
+                    raw_rows = [r for r in top_split(raw, r"\\") if r.strip()]
+                    if len(raw_rows) == len(block.options[3]):
+                        fields["rows"] = [{"latex": strip_meta(r), "number": n}
+                                          for r, n in zip(raw_rows, block.options[3])]
             elif kind == "itemize":
                 markers = list(calls(raw, {"item"}, 0))
                 items = [self.inline(raw[end:markers[i + 1][3] if i + 1 < len(markers) else len(raw)])

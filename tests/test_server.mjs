@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../src/adapters/sqlite.mjs';
 import { createApp } from '../src/core/app.mjs';
-import { equationRenderInfo, splitEquationRows } from '../src/core/equations.mjs';
 import { demoFlush } from '../src/core/flushes.mjs';
 import { paperBlocks, plain } from '../src/core/paper.mjs';
 import { describe, locate } from '../src/core/anchors.mjs';
@@ -1262,7 +1261,7 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
     assert.equal(asset.status, 200);
     assert.equal(await asset.text(), await readFile(new URL('../public/' + path, import.meta.url), 'utf8'));
   }
-  for (const path of ['core/roles.mjs', 'core/roles.json', 'core/equations.mjs']) {
+  for (const path of ['core/roles.mjs', 'core/roles.json']) {
     const module = await worker.fetch(new Request('https://worker.test/' + path), env);
     assert.equal(module.status, 200);
     assert.equal(await module.text(), await readFile(new URL('../src/' + path, import.meta.url), 'utf8'));
@@ -1409,7 +1408,7 @@ test('a legacy figure basename can be restored, annotated and replaced on upgrad
   await expect(await sync('/api/sync/paper', {body: {paper_data: paper}}));
 });
 
-test('multiline equations format per-row KaTeX tags, validate rowNumbers, and refresh paperHash on number-only sync', async t => {
+test('multiline equation rows validate, render per-row KaTeX tags, and refresh paperHash on number-only sync', async t => {
   const vm = await import('node:vm');
   const katexSource = await readFile(new URL('../public/katex/katex.min.js', import.meta.url), 'utf8');
   const ctx = { window: {}, document: { compatMode: 'CSS1Compat' } };
@@ -1418,62 +1417,28 @@ test('multiline equations format per-row KaTeX tags, validate rowNumbers, and re
   vm.runInNewContext(katexSource, ctx);
   const katex = ctx.self.katex;
 
-  // Single-line and unnumbered equations keep inlineTags: false
-  assert.deepEqual(equationRenderInfo({ latex: 'x = 1', number: '2' }), { latex: 'x = 1', inlineTags: false });
-  assert.deepEqual(equationRenderInfo({ latex: '\\begin{aligned}u &= 1 \\\\ v &= 2\\end{aligned}', number: '' }), {
-    latex: '\\begin{aligned}u &= 1 \\\\ v &= 2\\end{aligned}', inlineTags: false,
-  });
-
-  // Multi-line align (all numbered), mixed \notag, nested cases, gather, and legacy numbers fallback
-  const cases = [
-    {
-      block: { latex: '\\begin{aligned}a & =1 \\\\ b & =2 \\\\ c & =3\\end{aligned}', number: '17', numbers: ['17', '18', '19'], rowNumbers: ['17', '18', '19'] },
-      tags: ['17', '18', '19'],
-      env: 'align',
-    },
-    {
-      block: { latex: '\\begin{aligned}m_1 & =1 \\\\ m_2 & =2\\end{aligned}', number: '3', rowNumbers: ['3', ''] },
-      tags: ['3'],
-      env: 'align',
-    },
-    {
-      block: { latex: '\\begin{aligned}p & =\\begin{cases}1 & x>0 \\\\ 0 & x\\le 0\\end{cases} \\\\[4pt] q & =2\\end{aligned}', number: '21', rowNumbers: ['', '21'] },
-      tags: ['21'],
-      env: 'align',
-    },
-    {
-      block: { latex: '\\begin{gathered}g_1 = 1 \\\\ g_2 = 2\\end{gathered}', number: '20', numbers: ['20', '21'], rowNumbers: ['20', '21'] },
-      tags: ['20', '21'],
-      env: 'gather',
-    },
-    {
-      block: { latex: '\\begin{aligned}x & =1 \\\\ y & =2\\end{aligned}', number: '1', numbers: ['1', '2'] },
-      tags: ['1', '2'],
-      env: 'align',
-    },
-    {
-      block: { latex: '\\begin{aligned}x & =1 % ignore \\\\\n\\\\ y & =2 % trailing\n\\\\\\end{aligned}', number: '4', rowNumbers: ['4', '5'] },
-      tags: ['4', '5'],
-      env: 'align',
-    },
-  ];
-  for (const { block, tags, env } of cases) {
-    const info = equationRenderInfo(block);
-    assert.equal(info.inlineTags, true);
-    assert.ok(info.latex.startsWith(`\\begin{${env}}`));
-    const html = katex.renderToString(info.latex, { displayMode: true, throwOnError: true });
+  const renderTagged = b => {
+    const env = b.latex.trimStart().startsWith('\\begin{gathered}') ? 'gather' : 'align';
+    return `\\begin{${env}}${b.rows.map(r => r.latex + (r.number ? ` \\tag{${r.number}}` : ' \\notag')).join(' \\\\ ')}\\end{${env}}`;
+  };
+  for (const { block, tags } of [
+    { block: { latex: '\\begin{aligned}a & =1 \\\\ b & =2\\end{aligned}', rows: [{ latex: 'a & =1', number: '17' }, { latex: 'b & =2', number: '18' }] }, tags: ['17', '18'] },
+    { block: { latex: '\\begin{aligned}m_1 & =1 \\\\ m_2 & =2\\end{aligned}', rows: [{ latex: 'm_1 & =1', number: '3' }, { latex: 'm_2 & =2', number: '' }] }, tags: ['3'] },
+    { block: { latex: '\\begin{gathered}g_1 = 1 \\\\ g_2 = 2\\end{gathered}', rows: [{ latex: 'g_1 = 1', number: '20' }, { latex: 'g_2 = 2', number: '21' }] }, tags: ['20', '21'] },
+  ]) {
+    const html = katex.renderToString(renderTagged(block), { displayMode: true, throwOnError: true });
     assert.ok(html.includes('class="tag"'));
-    for (const tag of tags) assert.ok(html.includes(`>${tag}<`), `Missing tag ${tag} in KaTeX output`);
+    for (const tag of tags) assert.ok(html.includes(`>${tag}<`));
   }
-  assert.equal(splitEquationRows('a \\begin{cases}1 \\\\ 2\\end{cases} \\\\ b').rows.length, 2);
 
-  // Validation and anchor projection parity
   const baseDoc = {
     title: 'Eq Test', authors: 'A', affiliation: 'B',
     blocks: [
       { id: 'p-1', type: 'paragraph', html: 'See (<a href="#eq-17">17</a>).' },
       { id: 'eq-2', type: 'equation', anchor: 'eq-2', number: '2', latex: 'x = 1' },
-      { id: 'eq-17', type: 'equation', anchor: 'eq-17', number: '17', numbers: ['17', '18'], rowNumbers: ['17', '18'], latex: '\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}' },
+      { id: 'eq-17', type: 'equation', anchor: 'eq-17', number: '17', numbers: ['17', '18'],
+        rows: [{ latex: 'a &= 1', number: '17' }, { latex: 'b &= 2', number: '18' }],
+        latex: '\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}' },
     ],
   };
   const projected = paperBlocks(baseDoc);
@@ -1481,10 +1446,9 @@ test('multiline equations format per-row KaTeX tags, validate rowNumbers, and re
   assert.equal(projected.find(b => b.id === 'eq-17').text, '$\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}$');
   assert.throws(() => paperBlocks({
     ...baseDoc,
-    blocks: [{ id: 'eq-bad', type: 'equation', number: '1', rowNumbers: ['1', '\\evil'], latex: 'x' }],
+    blocks: [{ id: 'eq-bad', type: 'equation', number: '1', rows: [{ latex: 'x', number: '\\evil' }], latex: 'x' }],
   }), /Invalid equation/);
 
-  // Number-only push-paper updates paperHash and triggers frontend state refresh
   const { sync, call } = fixture(t, 'none', {}, { seedPaper: baseDoc });
   const { token } = await expect(await call('/api/auth/guest', { method: 'POST' }));
   const auth = { headers: { Authorization: 'Bearer ' + token } };
@@ -1492,9 +1456,8 @@ test('multiline equations format per-row KaTeX tags, validate rowNumbers, and re
   const updatedDoc = {
     ...baseDoc,
     blocks: [
-      { id: 'p-1', type: 'paragraph', html: 'See (<a href="#eq-17">17</a>).' },
-      { id: 'eq-2', type: 'equation', anchor: 'eq-2', number: '2', latex: 'x = 1' },
-      { id: 'eq-17', type: 'equation', anchor: 'eq-17', number: '17', numbers: ['17', '19'], rowNumbers: ['17', '19'], latex: '\\begin{aligned}a &= 1 \\\\ b &= 2\\end{aligned}' },
+      baseDoc.blocks[0], baseDoc.blocks[1],
+      { ...baseDoc.blocks[2], numbers: ['17', '19'], rows: [{ latex: 'a &= 1', number: '17' }, { latex: 'b &= 2', number: '19' }] },
     ],
   };
   const pushed = await expect(await sync('/api/sync/paper', { body: { paper_data: updatedDoc } }));
@@ -1505,6 +1468,5 @@ test('multiline equations format per-row KaTeX tags, validate rowNumbers, and re
   assert.equal(nextState.paperHash, pushed.paperHash);
   const paperResp = await call('/api/paper', auth);
   assert.equal(paperResp.headers.get('X-Paper-Hash'), pushed.paperHash);
-  const fetched = await paperResp.json();
-  assert.deepEqual(fetched.blocks.find(b => b.id === 'eq-17').rowNumbers, ['17', '19']);
+  assert.deepEqual((await paperResp.json()).blocks.find(b => b.id === 'eq-17').rows.map(r => r.number), ['17', '19']);
 });

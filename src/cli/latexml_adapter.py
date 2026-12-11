@@ -844,7 +844,7 @@ class Adapter:
         if len(non_empty) > 1:
             block["numbers"] = non_empty
         if len(lines) > 1 and non_empty:
-            block["rowNumbers"] = kept_numbers
+            block["rows"] = [{"latex": line, "number": num} for line, num in zip(lines, kept_numbers)]
 
     def figure(self, node):
         images = []

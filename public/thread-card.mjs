@@ -32,7 +32,7 @@ function metaText(c) {
     c.acceptedBy && t('acceptedBy', {name: c.acceptedBy})].filter(Boolean).join(' · ');
 }
 
-export function createThreadCard(c, {auth, active, replying, draft, renderPreview}) {
+export function createThreadCard(c, {auth, active, replying, draft, renderPreview, renderFeedback}) {
   const renderLatexInlineText = text => renderPreview(text, false);
   const isAi = c.author && c.author.type === 'ai';
   const isRootAccepted = c.status === 'accepted' && c.acceptedSource === 'root';
@@ -98,7 +98,7 @@ export function createThreadCard(c, {auth, active, replying, draft, renderPrevie
             ${canDelete(r) ? `<button type="button" class="cc-act-btn danger" data-reply-del="${escapeHtml(r.id)}">${t('delete')}</button>` : ''}
           </span>
         </div>
-        ${r.text ? `<div class="reply-text">${renderLatexInlineText(r.text)}</div>` : ''}
+        ${r.text ? `<div class="reply-text review-markdown">${renderFeedback(r.text)}</div>` : ''}
         ${repSugHtml}
       </div>`;
   }).join('');
@@ -133,7 +133,7 @@ export function createThreadCard(c, {auth, active, replying, draft, renderPrevie
     </div>
     ${c.title ? `<div class="cc-title">${escapeHtml(c.title)}</div>` : ''}
     ${c.quote ? `<div class="cc-quote">“${renderLatexInlineText(c.quote)}”</div>` : ''}
-    ${c.comment ? `<div class="cc-body">${renderLatexInlineText(c.comment)}</div>` : ''}
+    ${c.comment ? `<div class="cc-body review-markdown">${renderFeedback(c.comment)}</div>` : ''}
     ${sugBlock}
     <div class="cc-meta">${escapeHtml(metaText(c))}</div>
     <div class="cc-actions">

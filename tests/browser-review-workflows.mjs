@@ -65,6 +65,90 @@ export async function checkReviewWorkflows({live, address, checkedPage, postNote
     }
   });
 
+  await scenario('preview Markdown and consult the live thread while composing or editing a reply', async page => {
+    const thread = await postNote(page, block(0), paragraphs[0], 'Check calculation', 'Original suggestion');
+    const editor = page.locator('#editor-overlay');
+    const field = page.locator('#ed-instruction');
+    const preview = page.locator('#ed-instruction-preview');
+    const toggle = page.locator('#ed-toggle-preview');
+    await thread.locator('[data-act-edit]').click();
+    await field.fill('## Calculation\n**Compare** $x_i * y_j$');
+    await preview.locator('h2').waitFor();
+    await preview.locator('.katex').waitFor();
+    await toggle.uncheck();
+    assert.equal(await preview.isVisible(), false);
+    await toggle.check();
+    await page.locator('#editor-submit').click();
+    await thread.locator('.cc-body strong').waitFor();
+    assert.equal(await thread.locator('.cc-body .katex annotation').textContent(), 'x_i * y_j');
+
+    await thread.locator('[data-act-reply]').first().click();
+    await thread.locator('[name=text]').fill('**Measured** $a_1 + a_2$\n' + 'recorded value\n'.repeat(75));
+    await thread.locator('[data-expand-reply]').click();
+    await preview.locator('strong').waitFor();
+    await page.locator('#editor-submit').click();
+    await settled(thread);
+    const history = thread.locator('.reply-text strong');
+    await history.waitFor();
+    assert.equal(await thread.locator('.reply-text .katex annotation').textContent(), 'a_1 + a_2');
+    for (const [i, close] of ['#editor-close', '#editor-cancel', 'Escape'].entries()) {
+      if (i === 1) {
+        await page.setViewportSize({width: 390, height: 760});
+        await page.locator('#btn-theme').click();
+      }
+      if (i === 2) {
+        await thread.locator('[data-reply-edit]').click();
+      } else {
+        await thread.locator('[data-act-reply]').first().click();
+        await thread.locator('[name=text]').fill('inline draft');
+        await thread.locator('[data-expand-reply]').click();
+        assert.equal(await field.inputValue(), 'inline draft');
+      }
+      await field.fill('Revised *answer*');
+      await preview.locator('em').waitFor();
+      assert.equal(await preview.textContent(), 'Revised answer');
+
+      const canvas = page.locator('#margin-canvas');
+      const rail = await canvas.boundingBox();
+      const panel = await page.locator('#editor-window').boundingBox();
+      assert.ok(rail.x >= panel.x + panel.width || rail.y >= panel.y + panel.height);
+      assert.ok(panel.x >= 0 && panel.y >= 0 && rail.y + rail.height <= page.viewportSize().height);
+      assert.equal(await thread.evaluate(el => {
+        for (; el; el = el.parentElement) {
+          const css = getComputedStyle(el);
+          if (css.filter !== 'none' || css.backdropFilter !== 'none' || +css.opacity !== 1) return false;
+        }
+        return true;
+      }), true);
+
+      await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2);
+      await page.mouse.wheel(0, 280);
+      await page.waitForFunction(() => document.querySelector('#margin-canvas').scrollTop > 0);
+      await thread.locator('[data-copy-text]').first().click();
+      await history.scrollIntoViewIfNeeded();
+      const word = await history.boundingBox();
+      await page.mouse.move(word.x, word.y + word.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(word.x + word.width, word.y + word.height / 2, {steps: 10});
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => getSelection().toString().trim()), 'Measured');
+      await page.mouse.click(2, 2);
+      assert.equal(await editor.isVisible(), true);
+      assert.equal(await field.inputValue(), 'Revised *answer*');
+      if (close === 'Escape') await page.keyboard.press(close);
+      else await page.locator(close).click();
+      await editor.waitFor({state: 'hidden'});
+      assert.equal(await thread.evaluate(el => el.contains(document.activeElement)), true);
+      if (i < 2) {
+        await thread.locator('[data-act-reply]').first().click();
+        assert.equal(await thread.locator('[name=text]').inputValue(), 'Revised *answer*');
+        await thread.locator('[data-cancel-reply]').click();
+      }
+      assert.equal(await page.locator('#margin-pane .reply-item').count(), 1);
+      assert.equal(await thread.locator('.reply-text strong').textContent(), 'Measured');
+    }
+  });
+
   await scenario('replace a four-paragraph span, reload the accepted preview, undo and edit again', async page => {
     await page.evaluate(([start, end]) => {
       const range = document.createRange();

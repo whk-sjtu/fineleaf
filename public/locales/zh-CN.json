@@ -109,7 +109,7 @@
   "suggestion": "修订版",
   "suggestionPlaceholder": "输入修订文本。行内公式请使用 $…$。",
   "inlineSuggestionPlaceholder": "修订版（选填）",
-  "formulaPreview": "预览 LaTeX",
+  "livePreview": "实时预览",
   "cancel": "取消",
   "publish": "发布",
   "save": "保存",

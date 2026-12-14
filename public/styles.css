@@ -2830,3 +2830,54 @@ button[aria-busy="true"]::after {
 
 .user-row[data-saving] { cursor: progress; }
 .user-row[data-saving] .user-row-controls { opacity: .65; }
+
+.review-markdown { overflow-wrap: anywhere; white-space: pre-wrap; }
+.review-markdown :is(h1, h2, h3, h4) { margin: .4em 0 .15em; line-height: 1.3; }
+.review-markdown h1 { font-size: 1.3em; }
+.review-markdown h2 { font-size: 1.2em; }
+.review-markdown h3 { font-size: 1.1em; }
+.review-markdown h4 { font-size: 1em; }
+.review-markdown :is(ul, ol) { margin: .2em 0; padding-inline-start: 1.6em; }
+.review-markdown blockquote { margin: .25em 0; padding-inline-start: .7em; border-inline-start: 3px solid var(--border-strong); }
+.review-markdown :is(pre, code) { font: .95em var(--font-mono); background: var(--bg-subtle); border-radius: 3px; }
+.review-markdown pre { padding: .6em; margin: .3em 0; overflow-x: auto; white-space: pre; }
+.review-markdown a { color: var(--accent); text-decoration: underline; }
+#ed-instruction-preview { background: var(--bg-subtle); border-color: var(--border); color: var(--text-main); font-family: inherit; }
+.editor-win-body > * { flex-shrink: 0; }
+
+/* Share the existing live Notes canvas with the editor, including selection and Copy. */
+.editor-overlay.with-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(240px, var(--thread-width), 54vw);
+  gap: 12px;
+  padding: 12px;
+  backdrop-filter: none;
+}
+.with-thread .editor-window {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 660px);
+  max-height: 100%;
+}
+.with-thread .editor-win-head { cursor: default; }
+.with-thread .drag-grip,
+.with-thread .margin-canvas > :not(.editor-thread),
+.with-thread .editor-thread :is(.cc-actions, .inline-composer, button:not([data-copy-text])) { display: none; }
+.with-thread .margin-canvas {
+  align-self: stretch;
+  min-height: 0;
+  padding: 4px;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.with-thread .margin-canvas::-webkit-scrollbar { display: block; }
+.with-thread .editor-thread { opacity: 1; cursor: auto; }
+@media (max-width: 900px) {
+  .editor-overlay.with-thread {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 6px;
+    padding: 6px;
+  }
+  .with-thread .editor-window { align-self: stretch; width: 100%; }
+}

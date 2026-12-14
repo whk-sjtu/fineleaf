@@ -5,6 +5,7 @@ import { overlayScrollbar } from './scrollbars.mjs';
 import { reviewLayout } from './layout.mjs';
 import { pdfViewer } from './pdf-view.mjs';
 import { domProjection, domRange, locate, selectionAnchor, selectionAnchorSpan } from './anchors.mjs';
+import { renderReviewMarkdown } from './review-markdown.mjs';
 import { escapeHtml, hasBlockLatex, renderLatexPreview } from './latex-preview.mjs';
 import { paperNavigation } from './paper-links.mjs';
 import { applyHumanAvatar } from './avatars.mjs';
@@ -1512,13 +1513,12 @@ import { initializeTheme } from './theme.mjs';
     }
   }
 
-  function renderPreview(text, block = true) {
-    return renderLatexPreview(text, {
-      block,
-      renderMath: renderCommentMath,
-      resolveCitation: key => paperData?.references?.find(ref => ref.key === key)?.num,
-    });
-  }
+  const reviewRendering = {
+    renderMath: renderCommentMath,
+    resolveCitation: key => paperData?.references?.find(ref => ref.key === key)?.num,
+  };
+  const renderPreview = (text, block = true) => renderLatexPreview(text, {...reviewRendering, block});
+  const renderFeedback = text => renderReviewMarkdown(text, reviewRendering);
 
   const renderLatexInlineText = text => renderPreview(text, false);
 
@@ -2121,7 +2121,8 @@ import { initializeTheme } from './theme.mjs';
 
   function buildCommentCard(c) {
     const card = createThreadCard(c, {auth, active: c.id === activeCommentId,
-      replying: c.id === replyingCommentId, draft: replyDrafts.get(c.id) || {text: '', suggestion: ''}, renderPreview});
+      replying: c.id === replyingCommentId, draft: replyDrafts.get(c.id) || {text: '', suggestion: ''}, renderPreview, renderFeedback});
+    card.classList.toggle('editor-thread', editorCtx?.commentId === c.id);
     setCardBusy(card, writes.has(c.id));
     updateCard.set(card, next => {
       if (!patchThreadCard(card, c, next, replyingCommentId === next.id)) return false;
@@ -2144,7 +2145,7 @@ import { initializeTheme } from './theme.mjs';
     });
     card.addEventListener('click', (e) => {
       if (selectedByDrag && e.detail) { selectedByDrag = false; return; }
-      if (e.target.closest('button, input, textarea, form')) return;
+      if (editorCtx?.commentId === c.id || e.target.closest('a, button, input, textarea, form')) return;
       focusComment(c.id, true);
     });
 
@@ -2220,6 +2221,7 @@ import { initializeTheme } from './theme.mjs';
       const form = card.querySelector(`form[data-reply-form="${CSS.escape(c.id)}"]`);
       const textVal = form?.querySelector('textarea[name="text"]')?.value || '';
       const sugVal = form?.querySelector('textarea[name="suggestion"]')?.value || '';
+      replyDrafts.delete(c.id);
       replyingCommentId = null;
       card.replaceWith(buildCommentCard(c));
       openEditor({
@@ -2348,12 +2350,32 @@ import { initializeTheme } from './theme.mjs';
   }
 
   // === Draggable Expandable Editor Overlay ===
+  let notesScrollBeforeEditor = 0;
+  function restoreNotesPane() {
+    if (marginCanvas.parentElement !== editorOverlay) return;
+    $('margin-pane').append(marginCanvas);
+    marginCanvas.querySelector('.editor-thread')?.classList.remove('editor-thread');
+    marginCanvas.scrollTo({top: notesScrollBeforeEditor, behavior: 'instant'});
+    editorOverlay.classList.remove('with-thread');
+  }
+
   function openEditor(ctx) {
     if (editorCtx?.recovered) {
       recoveredDrafts.unshift({...editorCtx, title: $('ed-title').value,
         instruction: $('ed-instruction').value, suggestion: $('ed-suggestion').value});
     }
+    restoreNotesPane();
     editorCtx = ctx;
+    if (ctx.commentId && cardFor(ctx.commentId)) {
+      setActiveComment(ctx.commentId);
+      const paneWidth = $('margin-pane').getBoundingClientRect().width;
+      editorOverlay.style.setProperty('--thread-width', paneWidth + 'px');
+      notesScrollBeforeEditor = marginCanvas.scrollTop;
+      cardFor(ctx.commentId).classList.add('editor-thread');
+      editorOverlay.classList.add('with-thread');
+      editorOverlay.append(marginCanvas);
+      marginCanvas.scrollTop = 0;
+    }
     setWorking($('editor-submit'), false);
     const isReply = ctx.mode === 'new_reply' || ctx.mode === 'edit_reply';
     bindTranslation($('editor-win-title'), '', ctx.mode);
@@ -2373,6 +2395,7 @@ import { initializeTheme } from './theme.mjs';
       $('ed-title').value = ctx.title || '';
     }
 
+    bindTranslation($('ed-instruction-label'), '', isReply ? 'reply' : 'instruction');
     $('ed-sec-instruction').open = true;
     $('ed-instruction').value = ctx.instruction || '';
     $('ed-sec-suggestion').open = true;
@@ -2383,6 +2406,7 @@ import { initializeTheme } from './theme.mjs';
     editorWindow.style.left = '';
     editorWindow.style.top = '';
     editorWindow.style.margin = '';
+    appEl.inert = true;
     editorOverlay.hidden = false;
     $('ed-instruction').focus({preventScroll: true});
     if (ctx.conflictId) queueMicrotask(() => {
@@ -2392,34 +2416,55 @@ import { initializeTheme } from './theme.mjs';
 
   function closeEditor() {
     editorOverlay.hidden = true;
+    appEl.inert = false;
+    restoreNotesPane();
     editorCtx = null;
     if (recoveredDrafts.length) openEditor(recoveredDrafts.shift());
   }
 
+  function dismissEditor() {
+    const context = editorCtx;
+    if (context?.mode === 'new_reply') {
+      // The inline composer owns an unpublished reply until it is sent or discarded there.
+      replyDrafts.set(context.commentId, {
+        text: $('ed-instruction').value,
+        suggestion: $('ed-suggestion').value,
+      });
+    }
+    closeEditor();
+    if (editorCtx || !context?.commentId) return;
+    const trigger = context.mode === 'edit_reply' ? `[data-reply-edit="${CSS.escape(context.replyId)}"]`
+      : context.mode === 'edit_comment' ? '[data-act-edit]' : '[data-act-reply]';
+    cardFor(context.commentId)?.querySelector(trigger)?.focus({preventScroll: true});
+  }
+
   function updateEditorPreview() {
     const show = $('ed-toggle-preview').checked;
-    const box = $('ed-preview-box');
-    const val = $('ed-suggestion').value.trim();
-    if (!show || !val) {
-      box.hidden = true;
-      return;
+    for (const [field, preview, render] of [
+      ['ed-instruction', 'ed-instruction-preview', renderFeedback],
+      ['ed-suggestion', 'ed-preview-box', renderPreview],
+    ]) {
+      const value = $(field).value.trim();
+      const box = $(preview);
+      box.hidden = !show || !value;
+      if (!box.hidden) box.innerHTML = render(value);
     }
-    box.hidden = false;
-    box.innerHTML = renderPreview(val);
   }
 
   $('ed-toggle-preview').addEventListener('change', updateEditorPreview);
   let previewFrame;
-  $('ed-suggestion').addEventListener('input', () => {
+  function queueEditorPreview() {
     if (previewFrame) return;
     previewFrame = requestAnimationFrame(() => {
       previewFrame = null;
       if (editorCtx) updateEditorPreview();
     });
-  });
-  $('editor-close').addEventListener('click', closeEditor);
-  $('editor-cancel').addEventListener('click', closeEditor);
-  closeOnBackdrop(editorOverlay, closeEditor);
+  }
+  for (const id of ['ed-instruction', 'ed-suggestion']) $(id).addEventListener('input', queueEditorPreview);
+  $('editor-close').addEventListener('click', dismissEditor);
+  $('editor-cancel').addEventListener('click', dismissEditor);
+  closeOnBackdrop(editorOverlay, closeEditor, e =>
+    e.target === editorOverlay && !editorOverlay.classList.contains('with-thread'));
 
   $('editor-toggle-all').addEventListener('click', () => {
     const secs = [...editorWindow.querySelectorAll('details.ed-section:not([hidden])')];
@@ -2431,7 +2476,7 @@ import { initializeTheme } from './theme.mjs';
     const handle = $('editor-drag-handle');
     let dragging = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
     handle.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button')) return;
+      if (editorOverlay.classList.contains('with-thread') || e.target.closest('button')) return;
       dragging = true;
       origLeft = editorWindow.offsetLeft;
       origTop = editorWindow.offsetTop;
@@ -2501,7 +2546,7 @@ import { initializeTheme } from './theme.mjs';
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!editorOverlay.hidden) closeEditor();
+      if (!editorOverlay.hidden) { dismissEditor(); return; }
       if (!historyDrawer.hidden) historyDrawer.hidden = true;
       if (!lightbox.hidden) lightbox.hidden = true;
       if (isMobile()) {

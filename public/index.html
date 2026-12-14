@@ -267,8 +267,8 @@
   </button>
 
   <!-- Draggable Expandable Editor Overlay (Comments & Replies) -->
-  <div id="editor-overlay" class="editor-overlay" hidden>
-    <div id="editor-window" class="editor-window" role="dialog" aria-modal="true" aria-labelledby="editor-win-title">
+  <div id="editor-overlay" class="editor-overlay" role="dialog" aria-modal="true" aria-labelledby="editor-win-title" hidden>
+    <div id="editor-window" class="editor-window">
       <div id="editor-drag-handle" class="editor-win-head">
         <div class="editor-win-title-wrap">
           <span class="drag-grip" aria-hidden="true">⋮⋮</span>
@@ -308,7 +308,8 @@
             <span id="ed-instruction-label" data-i18n="instruction"></span>
           </summary>
           <div class="ed-sec-body">
-            <textarea id="ed-instruction" class="ed-textarea" rows="4" data-i18n-placeholder="instructionPlaceholder"></textarea>
+            <textarea id="ed-instruction" class="ed-textarea" rows="4" aria-labelledby="ed-instruction-label" data-i18n-placeholder="instructionPlaceholder"></textarea>
+            <div id="ed-instruction-preview" class="ed-preview review-markdown" hidden></div>
           </div>
         </details>
 
@@ -327,7 +328,7 @@
         <div class="editor-win-foot">
           <label class="toggle-chip">
             <input type="checkbox" id="ed-toggle-preview" />
-            <span data-i18n="formulaPreview"></span>
+            <span data-i18n="livePreview"></span>
           </label>
           <div class="modal-actions">
             <button type="button" class="btn-ghost" id="editor-cancel" data-i18n="cancel"></button>

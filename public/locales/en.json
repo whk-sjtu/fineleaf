@@ -109,7 +109,7 @@
   "suggestion": "Proposed",
   "suggestionPlaceholder": "Enter proposed text. Use $…$ for inline math.",
   "inlineSuggestionPlaceholder": "Proposed text (optional)",
-  "formulaPreview": "Preview LaTeX",
+  "livePreview": "Live preview",
   "cancel": "Cancel",
   "publish": "Post",
   "save": "Save",

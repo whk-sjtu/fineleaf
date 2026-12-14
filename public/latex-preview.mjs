@@ -331,12 +331,52 @@ export function hasBlockLatex(text) {
   return false;
 }
 
-// The math renderer returns trusted markup. Citation values are always treated as text.
-export function renderLatexPreview(text, { renderMath, resolveCitation, block = true } = {}) {
-  const math = (latex, display, fallback) => {
-    const html = renderMath?.(latex, display, fallback) ?? escapeHtml(fallback);
-    return display ? '<span class="math-display-block">' + html + '</span>' : html;
-  };
+// Both review Markdown and LaTeX previews consume these spans atomically. The
+// renderer supplies trusted KaTeX output; unresolved formulas and citations are text.
+function mathHtml(renderMath, latex, display, fallback) {
+  const html = renderMath?.(latex, display, fallback) ?? escapeHtml(fallback);
+  return display ? '<span class="math-display-block">' + html + '</span>' : html;
+}
+
+export function readInlineLatex(source, match, end, options = {}, nested) {
+  const token = match[0];
+  if (token === '$') {
+    const formula = dollarMath(source, match.index);
+    if (formula) return {end: formula.end, html: mathHtml(options.renderMath, formula.text,
+      formula.display, source.slice(match.index, formula.end))};
+  } else if (token === '\\(' || token === '\\[') {
+    const display = token === '\\[';
+    const closing = /\\\\|\\[)\]]/g;
+    closing.lastIndex = end;
+    for (let close; (close = closing.exec(source));) {
+      if (close[0] !== (display ? '\\]' : '\\)')) continue;
+      const formula = stripLabels(source.slice(end, close.index)).trim();
+      return {end: closing.lastIndex, html: mathHtml(options.renderMath, formula, display, formula)};
+    }
+  } else if (token === '\\cite' || token === '~\\cite') {
+    const keys = group(source, end);
+    if (keys) return {end: keys.end, html: '[' + keys.text.split(',').map(key => {
+      const value = key.trim();
+      return escapeHtml(options.resolveCitation?.(value) ?? value);
+    }).join(', ') + ']'};
+  } else {
+    const command = token.slice(1);
+    if (command && symbols.includes(command)) return {end, html: escapeHtml(command)};
+    if (Object.hasOwn(inlineTags, command)) {
+      const arg = group(source, end);
+      if (arg) {
+        const inner = nested ? nested(arg.text) : renderLatexPreview(arg.text, {...options, block: false});
+        const tag = inlineTags[command];
+        return {end: arg.end, html: '<' + tag + '>' + inner + '</' + tag + '>'};
+      }
+    }
+  }
+  return null;
+}
+
+export function renderLatexPreview(text, options = {}) {
+  const {block = true} = options;
+  const math = (latex, display, fallback) => mathHtml(options.renderMath, latex, display, fallback);
 
   function render(source, allowBlocks, depth = 0) {
     if (depth >= 32) return escapeHtml(source);
@@ -349,29 +389,9 @@ export function renderLatexPreview(text, { renderMath, resolveCitation, block = 
       const command = match[1];
       const at = match.index;
       let end = tokens.lastIndex, html;
-      if (match[0] === '$') {
-        const formula = dollarMath(source, at);
-        if (formula) {
-          end = formula.end;
-          html = math(formula.text, formula.display, source.slice(at, end));
-        }
-      } else if (match[0] === '\\cite' || match[0] === '~\\cite') {
-        const keys = group(source, end);
-        if (keys) {
-          end = keys.end;
-          html = '[' + keys.text.split(',').map(key => {
-            const value = key.trim();
-            return escapeHtml(String(resolveCitation?.(value) ?? value));
-          }).join(', ') + ']';
-        }
-      } else if (command && symbols.includes(command)) html = escapeHtml(command);
-      else if (Object.hasOwn(inlineTags, command)) {
-        const arg = group(source, end);
-        if (arg) {
-          end = arg.end;
-          const tag = inlineTags[command];
-          html = '<' + tag + '>' + inline(arg.text) + '</' + tag + '>';
-        }
+      const span = readInlineLatex(source, match, end, options, inline);
+      if (span) {
+        ({end, html} = span);
       } else if (allowBlocks && Object.hasOwn(headingTags, command)) {
         if (source[end] === '*') end++;
         const title = group(source, optional(source, end)?.end ?? end);
@@ -379,16 +399,6 @@ export function renderLatexPreview(text, { renderMath, resolveCitation, block = 
           end = title.end;
           const [tag, style] = headingTags[command];
           html = '<' + tag + ' class="' + style + '">' + inline(title.text) + '</' + tag + '>';
-        }
-      } else if (allowBlocks && command === '[') {
-        const closing = /\\\\|\\\]/g;
-        closing.lastIndex = end;
-        for (let token; (token = closing.exec(source));) {
-          if (token[0] === '\\\\') continue;
-          const formula = stripLabels(source.slice(end, token.index)).trim();
-          end = closing.lastIndex;
-          html = math(formula, true, formula);
-          break;
         }
       } else if (allowBlocks && command === 'resizebox') {
         const args = argumentsAt(source, source[end] === '*' ? end + 1 : end, 3);

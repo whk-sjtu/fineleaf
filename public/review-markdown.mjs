@@ -12,14 +12,30 @@ function link(url, label) {
   }
 }
 
+// Stop before enclosing prose punctuation, retaining balanced parentheses in the URL.
+function urlLength(raw, inDestination) {
+  let depth = 0, end = 0;
+  for (; end < raw.length; end++) {
+    if (raw[end] === '(') depth++;
+    if (raw[end] === ')') {
+      if (depth === 0) break;
+      depth--;
+    }
+  }
+  if (!inDestination) while (end > 0 && /[.,!?;:]/.test(raw[end - 1])) end--;
+  return end;
+}
+
 export function renderReviewMarkdown(value, options) {
   const source = String(value ?? '').replace(/\r\n?/g, '\n').replaceAll('\x00', '\uFFFD');
   const slots = [];
+  const urls = new Map();
+  const fences = new Set();
   function slot(html) {
     return '\x00' + (slots.push(html) - 1) + '\x00';
   }
 
-  const tokens = /^ {0,3}(`{3,})[^`\n]*$|(`+)|~?\\cite(?![a-zA-Z])|\\([a-zA-Z]+|.)|\$/gm;
+  const tokens = /^ {0,3}(`{3,})[^`\n]*$|(`+)|\b((?:https?:\/\/|mailto:)[^\s<>\]]+)|~?\\cite(?![a-zA-Z])|\\([a-zA-Z]+|.)|\$/gim;
   let protectedText = '', start = 0;
   for (let token; (token = tokens.exec(source));) {
     let end = tokens.lastIndex, html;
@@ -39,19 +55,29 @@ export function renderReviewMarkdown(value, options) {
       if (match?.[1] !== token[2]) continue;
       html = '<code>' + escapeHtml(source.slice(end, match.index)) + '</code>';
       end = closing.lastIndex;
+    } else if (token[3]) {
+      const length = urlLength(token[0], source.slice(token.index - 2, token.index) === '](');
+      const url = token[0].slice(0, length);
+      urls.set(slots.length, url);
+      html = escapeHtml(url);
+      end = token.index + length;
+    } else if (/^\\[*`~>.-]$/.test(token[0])) {
+      html = escapeHtml(token[0][1]);
     } else {
       const latex = readInlineLatex(source, token, end, options);
       if (!latex) continue;
       html = latex.html;
       end = latex.end;
     }
-    protectedText += source.slice(start, token.index) + slot(html);
+    const marker = slot(html);
+    if (token[1]) fences.add(marker);
+    protectedText += source.slice(start, token.index) + marker;
     start = tokens.lastIndex = end;
   }
   protectedText += source.slice(start);
 
   function expand(text) {
-    return escapeHtml(text).replace(/\x00(\d+)\x00/g, (_, index) => slots[index]);
+    return escapeHtml(text).replace(/--/g, '–').replace(/\x00(\d+)\x00/g, (_, index) => slots[index]);
   }
 
   function emphasis(text) {
@@ -69,26 +95,38 @@ export function renderReviewMarkdown(value, options) {
   }
 
   function inline(text) {
-    const links = /\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^()\s]*\)[^()\s]*)*)\)|\b(?:https?:\/\/|mailto:)[^\s<>\x00]+/gi;
-    text = text.replace(links, (match, label, url) => {
-      if (url) {
-        const html = link(url, emphasis(label));
-        return html ? slot(html) : match;
-      }
-      const dest = match.replace(/[.,!?;:)]+$/, '');
-      const html = link(dest, escapeHtml(dest));
-      return html ? slot(html) + match.slice(dest.length) : match;
+    // URL slots expand as text inside labels, avoiding nested anchors.
+    const links = /\[([^\[\]\n]+)\]\(\x00(\d+)\x00\)|\x00(\d+)\x00/g;
+    text = text.replace(links, (match, label, destination, bare) => {
+      const url = urls.get(Number(destination ?? bare));
+      if (!url) return match;
+      const html = link(url, label ? emphasis(label) : escapeHtml(url));
+      return html ? slot(html) : match;
     });
     return emphasis(text);
   }
 
   const lines = protectedText.split('\n');
   const blocks = [];
+  let plainLines = [];
+  function flushPlain(beforeBlock) {
+    let text = plainLines.map(inline).join('\n');
+    if (blocks.length) text = text.replace(/^\n+/, '');
+    if (beforeBlock) text = text.replace(/\n+$/, '');
+    if (text) blocks.push(text);
+    plainLines = [];
+  }
   const list = /^ {0,3}([-*]|\d{1,9}\.)[ \t]+(.*)$/;
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
     const heading = /^ {0,3}(#{1,4})[ \t]+(.*)$/.exec(line);
     const item = list.exec(line);
+    const quoteLine = line.startsWith('>');
+    if (!heading && !item && !quoteLine && !fences.has(line)) {
+      plainLines.push(line);
+      continue;
+    }
+    flushPlain(true);
     if (heading) {
       const tag = 'h' + heading[1].length;
       blocks.push('<' + tag + '>' + inline(heading[2]) + '</' + tag + '>');
@@ -104,7 +142,7 @@ export function renderReviewMarkdown(value, options) {
       const number = ordered ? parseInt(item[1], 10) : 1;
       blocks.push('<' + tag + (number === 1 ? '' : ' start="' + number + '"') + '><li>' +
         items.join('</li><li>') + '</li></' + tag + '>');
-    } else if (/^>/.test(line)) {
+    } else if (quoteLine) {
       const quote = [inline(line.replace(/^> ?/, ''))];
       while (i < lines.length && /^>/.test(lines[i])) quote.push(inline(lines[i++].replace(/^> ?/, '')));
       blocks.push('<blockquote>' + quote.join('\n') + '</blockquote>');
@@ -112,5 +150,6 @@ export function renderReviewMarkdown(value, options) {
       blocks.push(inline(line));
     }
   }
-  return blocks.join('\n');
+  flushPlain();
+  return blocks.join('');
 }

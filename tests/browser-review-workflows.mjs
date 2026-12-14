@@ -138,6 +138,12 @@ export async function checkReviewWorkflows({live, address, checkedPage, postNote
       if (close === 'Escape') await page.keyboard.press(close);
       else await page.locator(close).click();
       await editor.waitFor({state: 'hidden'});
+      assert.equal(await thread.evaluate(el => el.contains(document.activeElement)), true);
+      if (i < 2) {
+        await thread.locator('[data-act-reply]').first().click();
+        assert.equal(await thread.locator('[name=text]').inputValue(), 'Revised *answer*');
+        await thread.locator('[data-cancel-reply]').click();
+      }
       assert.equal(await page.locator('#margin-pane .reply-item').count(), 1);
       assert.equal(await thread.locator('.reply-text strong').textContent(), 'Measured');
     }

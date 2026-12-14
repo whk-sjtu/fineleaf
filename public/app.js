@@ -2422,6 +2422,22 @@ import { initializeTheme } from './theme.mjs';
     if (recoveredDrafts.length) openEditor(recoveredDrafts.shift());
   }
 
+  function dismissEditor() {
+    const context = editorCtx;
+    if (context?.mode === 'new_reply') {
+      // The inline composer owns an unpublished reply until it is sent or discarded there.
+      replyDrafts.set(context.commentId, {
+        text: $('ed-instruction').value,
+        suggestion: $('ed-suggestion').value,
+      });
+    }
+    closeEditor();
+    if (editorCtx || !context?.commentId) return;
+    const trigger = context.mode === 'edit_reply' ? `[data-reply-edit="${CSS.escape(context.replyId)}"]`
+      : context.mode === 'edit_comment' ? '[data-act-edit]' : '[data-act-reply]';
+    cardFor(context.commentId)?.querySelector(trigger)?.focus({preventScroll: true});
+  }
+
   function updateEditorPreview() {
     const show = $('ed-toggle-preview').checked;
     for (const [field, preview, render] of [
@@ -2445,8 +2461,8 @@ import { initializeTheme } from './theme.mjs';
     });
   }
   for (const id of ['ed-instruction', 'ed-suggestion']) $(id).addEventListener('input', queueEditorPreview);
-  $('editor-close').addEventListener('click', closeEditor);
-  $('editor-cancel').addEventListener('click', closeEditor);
+  $('editor-close').addEventListener('click', dismissEditor);
+  $('editor-cancel').addEventListener('click', dismissEditor);
   closeOnBackdrop(editorOverlay, closeEditor, e =>
     e.target === editorOverlay && !editorOverlay.classList.contains('with-thread'));
 
@@ -2530,7 +2546,7 @@ import { initializeTheme } from './theme.mjs';
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!editorOverlay.hidden) { closeEditor(); return; }
+      if (!editorOverlay.hidden) { dismissEditor(); return; }
       if (!historyDrawer.hidden) historyDrawer.hidden = true;
       if (!lightbox.hidden) lightbox.hidden = true;
       if (isMobile()) {

@@ -4,11 +4,15 @@ import { renderReviewMarkdown as render } from '../public/review-markdown.mjs';
 
 test('review Markdown preserves compact plain feedback and renders basic blocks', () => {
   assert.equal(render('One line\n  next line'), 'One line\n  next line');
+  assert.equal(render('## A\nb'), '<h2>A</h2>b');
+  assert.equal(render('## A\n\nb\n\nc\n\n> d'), '<h2>A</h2>b\n\nc<blockquote>d</blockquote>');
+  assert.equal(render(String.raw`\*plain\* -- 2025\. was`), '*plain* – 2025. was');
+  assert.equal(render(String.raw`2025\. was`), '2025. was');
   for (let level = 1; level <= 4; level++) {
     assert.equal(render('#'.repeat(level) + ' **Title**'), `<h${level}><strong>Title</strong></h${level}>`);
   }
   assert.equal(render('- **one**\n* __two__\n3. *three*\n4. ~~four~~'),
-    '<ul><li><strong>one</strong></li><li><strong>two</strong></li></ul>\n' +
+    '<ul><li><strong>one</strong></li><li><strong>two</strong></li></ul>' +
     '<ol start="3"><li><em>three</em></li><li><del>four</del></li></ol>');
   assert.equal(render('> see\n> this'), '<blockquote>see\nthis</blockquote>');
 });
@@ -27,7 +31,7 @@ test('math, citations and code are opaque to Markdown, including across block bo
     '<span class="math-display-block"><math></math></span> [17] <em>fine</em>');
   assert.deepEqual(calls, [['x_i * y_j', false], ['a_1 + a_2', false], ['z_3', true], ['a_i\n* b_j', true]]);
   const code = 'inline `$x$ **a**`\n```tex\n$foo$\n# **x** <b>\n```';
-  assert.equal(render(code, options), 'inline <code>$x$ **a**</code>\n<pre><code>$foo$\n# **x** &lt;b&gt;</code></pre>');
+  assert.equal(render(code, options), 'inline <code>$x$ **a**</code><pre><code>$foo$\n# **x** &lt;b&gt;</code></pre>');
   assert.equal(calls.length, 4);
   assert.equal(render('```\n$pending$'), '<pre><code>$pending$</code></pre>');
   assert.equal(render(String.raw`\$5 and \cite{key_name}`), '$5 and [key_name]');
@@ -39,6 +43,9 @@ test('only explicit allowed schemes become links and untrusted text stays escape
       '<a href="' + url + '" target="_blank" rel="noopener noreferrer"><strong>read</strong></a>');
   }
   assert.match(render('Visit https://example.org/a.'), /<a href="https:\/\/example.org\/a"[^>]+>https:\/\/example.org\/a<\/a>\./);
+  assert.match(render('(https://example.org/A_(b)).'), />https:\/\/example.org\/A_\(b\)<\/a>\)\./);
+  assert.match(render('[price](https://example.org/?a=$1&b=$2)'), /href="https:\/\/example.org\/\?a=\$1&amp;b=\$2"/);
+  assert.equal(render('[https://example.org](https://example.net)').match(/<a /g).length, 1);
   for (const url of ['javascript:alert(1)', 'data:text/html,hello', '//example.org', 'jav&#x61;script:alert(1)']) {
     assert.doesNotMatch(render('[go](' + url + ')'), /<a\b/);
   }

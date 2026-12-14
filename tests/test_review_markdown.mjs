@@ -37,6 +37,19 @@ test('math, citations and code are opaque to Markdown, including across block bo
   assert.equal(render(String.raw`\$5 and \cite{key_name}`), '$5 and [key_name]');
 });
 
+test('bare links end before Chinese punctuation, quotation marks and emphasis delimiters', () => {
+  const url = 'https://example.org/a';
+  const anchor = '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>';
+  for (const [marker, tag] of [['*', 'em'], ['**', 'strong'], ['__', 'strong'], ['~~', 'del']]) {
+    assert.equal(render(marker + url + marker), '<' + tag + '>' + anchor + '</' + tag + '>');
+  }
+  assert.equal(render('请看' + url + '，然后修改。'), '请看' + anchor + '，然后修改。');
+  assert.equal(render('见 ' + url + '。下一句'), '见 ' + anchor + '。下一句');
+  assert.equal(render('See "' + url + '".'), 'See &quot;' + anchor + '&quot;.');
+  assert.equal(render('[文档](' + url + '，b_)'),
+    '<a href="' + url + '%EF%BC%8Cb_" target="_blank" rel="noopener noreferrer">文档</a>');
+});
+
 test('only explicit allowed schemes become links and untrusted text stays escaped', () => {
   for (const url of ['https://example.org/p_(1)', 'http://example.org/p', 'mailto:editor@example.org']) {
     assert.equal(render('[**read**](' + url + ')'),

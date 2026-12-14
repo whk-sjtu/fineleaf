@@ -16,13 +16,16 @@ function link(url, label) {
 function urlLength(raw, inDestination) {
   let depth = 0, end = 0;
   for (; end < raw.length; end++) {
+    if (!inDestination && /[。，、；：！？（）【】《》「」『』“”‘’"']/.test(raw[end])) break;
     if (raw[end] === '(') depth++;
     if (raw[end] === ')') {
       if (depth === 0) break;
       depth--;
     }
   }
-  if (!inDestination) while (end > 0 && /[.,!?;:]/.test(raw[end - 1])) end--;
+  if (!inDestination) {
+    while (end > 0 && /[.,!?;:*_~]/.test(raw[end - 1])) end--;
+  }
   return end;
 }
 
@@ -35,7 +38,7 @@ export function renderReviewMarkdown(value, options) {
     return '\x00' + (slots.push(html) - 1) + '\x00';
   }
 
-  const tokens = /^ {0,3}(`{3,})[^`\n]*$|(`+)|\b((?:https?:\/\/|mailto:)[^\s<>\]]+)|~?\\cite(?![a-zA-Z])|\\([a-zA-Z]+|.)|\$/gim;
+  const tokens = /^ {0,3}(`{3,})[^`\n]*$|(`+)|(?<![a-z0-9])((?:https?:\/\/|mailto:)[^\s<>\]]+)|~?\\cite(?![a-zA-Z])|\\([a-zA-Z]+|.)|\$/gim;
   let protectedText = '', start = 0;
   for (let token; (token = tokens.exec(source));) {
     let end = tokens.lastIndex, html;

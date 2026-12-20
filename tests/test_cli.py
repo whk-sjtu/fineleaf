@@ -373,7 +373,7 @@ A complete first paragraph exercises publication through the combined command li
         self.assertEqual(moved["author"], comment["author"])
         for args, code in [
             (("One", "--expected-version", created["version"]), "ERR_REVISION_CONFLICT"),
-            (("line",), "ERR_ANCHOR_CHANGED"),
+            (("line",), "Use --offset"),
             (("missing",), "ERR_ANCHOR_CHANGED"),
             (("One", "--offset", "-1"), "Invalid anchorOffset"),
         ]:

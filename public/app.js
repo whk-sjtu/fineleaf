@@ -1182,7 +1182,7 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function reportWriteFailure(error) {
-    if (error.code === 'ERR_ANCHOR_CHANGED') startPolling(0);
+    if (error.code === 'ERR_ANCHOR_CHANGED' || error.code === 'ERR_HIGHLIGHT_CHANGED') startPolling(0);
     if (error.code === 'ERR_NETWORK') {
       startPolling(0);
       return toast('saveUnconfirmed');

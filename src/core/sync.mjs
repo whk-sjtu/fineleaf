@@ -27,7 +27,15 @@ const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 
 export function checkOverlap(blocks, comment, comments) {
   const match = matchHere(blocks, comment);
-  if (!match) fail('ERR_ANCHOR_CHANGED', 'The selected text changed. Select it again.', 409);
+  if (!match) {
+    const {blockId, endBlockId, anchorExact} = comment;
+    // An exact single-block quote that exists but has no winning match is tied.
+    if (anchorExact && (!endBlockId || endBlockId === blockId) &&
+        blocks.find(b => b.id === blockId)?.text.includes(anchorExact)) {
+      fail('ERR_ANCHOR_AMBIGUOUS', 'The quote occurs more than once. Supply anchorOffset or more context.', 409);
+    }
+    fail('ERR_ANCHOR_CHANGED', 'The selected text changed. Select it again.', 409);
+  }
   const selected = new Map(segments(match).map(segment => [segment.id, segment]));
   for (const other of comments) {
     if (other.id === comment.id || (!other.endBlockId && !selected.has(other.blockId)) ||

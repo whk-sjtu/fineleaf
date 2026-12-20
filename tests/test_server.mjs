@@ -949,7 +949,7 @@ test('Reanchoring keeps human messages and timestamps, reopens changed replaceme
   assert.deepEqual(expanded.comment, {...original, ...describe(text, text.indexOf('Gamma'), text.length),
     status: 'open', acceptedSource: null, acceptedAt: null, acceptedBy: null});
   await expect(await sync(path, patch({status: 'accepted', acceptedSource: reply.id, expectedAnchor: original})),
-    409, 'ERR_ANCHOR_CHANGED');
+    409, 'ERR_HIGHLIGHT_CHANGED');
   const accepted = await accept('root');
   assert.deepEqual(await update(single), {...accepted, changed: false});
   const exact = 'Gamma survives.\nAnother';
@@ -998,7 +998,8 @@ test('Range sync rejects message edits, stale revisions, ambiguous or invalid se
   }
   await expect(await move({id: 'missing'}), 404, 'ERR_COMMENT_NOT_FOUND');
   await expect(await move({expectedVersion: before.revision - 1}), 409, 'ERR_REVISION_CONFLICT');
-  for (const bad of [{quote: 'sentence'}, {quote: 'absent'}, {blockId: 'missing'}, {quote: 'Another'},
+  await expect(await move({quote: 'sentence'}), 409, 'ERR_ANCHOR_AMBIGUOUS');
+  for (const bad of [{quote: 'absent'}, {blockId: 'missing'}, {quote: 'Another'},
     {anchorOffset: 1}, {suffix: 'wrong'}, {endBlockId: 'p-2'}, {blockId: 'p-2', endBlockId: 'p-1'},
     {endBlockId: 'fn-1', quote: 'Gamma survives.\nAnother paragraph.\nFootnote'}]) {
     await expect(await move(bad), 409, 'ERR_ANCHOR_CHANGED');

@@ -218,6 +218,8 @@
   "ERR_JSON": "请求中包含格式无效的 JSON。",
   "ERR_SYNC_INPUT": "审阅同步数据无效。",
   "ERR_ANCHOR_CHANGED": "所选原文已更改，请重新选择。",
+  "ERR_ANCHOR_AMBIGUOUS": "所选原文出现多次，请扩大选区。",
+  "ERR_HIGHLIGHT_CHANGED": "高亮范围已更改，请核对新范围后再接受建议。",
   "ERR_OVERLAP": "所选区域已有批注。",
   "ERR_PAPER": "论文数据无效。",
   "ERR_AUTH_CONFIG": "登录配置有误，请联系工作区所有者。",

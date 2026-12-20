@@ -218,6 +218,8 @@
   "ERR_JSON": "The request contains invalid JSON.",
   "ERR_SYNC_INPUT": "The review sync data is invalid.",
   "ERR_ANCHOR_CHANGED": "The selected text changed. Select it again.",
+  "ERR_ANCHOR_AMBIGUOUS": "The text occurs more than once. Select a longer passage.",
+  "ERR_HIGHLIGHT_CHANGED": "The highlight changed. Review the new range before accepting.",
   "ERR_OVERLAP": "A note already covers this selection.",
   "ERR_PAPER": "The paper data is invalid.",
   "ERR_AUTH_CONFIG": "There’s a problem with the sign-in settings. Contact the workspace owner.",

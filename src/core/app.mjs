@@ -7,7 +7,11 @@ import { emptyPaper, paperBlocks } from './paper.mjs';
 import { preparePdf, servePdf } from './pdf.mjs';
 import { canManageWorkspace, identity } from './roles.mjs';
 import { changeRows, commit, exportSnapshot, importSnapshot, initialize, listPresence, readAnchorContext, readState, readThread } from './store.mjs';
-import { checkOverlap, syncComments, syncPaper } from './sync.mjs';
+import { checkOverlap, reanchorComment, syncComments, syncPaper } from './sync.mjs';
+
+const syncActions = new Map([
+  ['/api/sync/paper', syncPaper], ['/api/sync/comments', syncComments], ['/api/sync/reanchor', reanchorComment],
+]);
 
 const authActions = new Map([
   ['/api/auth/login', 'login'], ['/api/auth/guest', 'guest'], ['/api/auth/register', 'register'],
@@ -124,11 +128,12 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       return json({ ok: true, entries: results.map(row => JSON.parse(row.entry)) });
     }
 
-    const syncing = method === 'POST' && ['/api/sync/paper', '/api/sync/comments', '/api/sync/pdf'].includes(pathname);
+    const sync = method === 'POST' && syncActions.get(pathname);
+    const syncingPdf = method === 'POST' && pathname === '/api/sync/pdf';
     const threadId = pathname.match(/^\/api\/comments\/([^/]+)(?:\/|$)/)?.[1];
     const creating = method === 'POST' && pathname === '/api/comments';
-    if (!syncing && !threadId && !creating) fail('ERR_ROUTE', 'Unknown API endpoint', 404);
-    const limit = pathname === '/api/sync/pdf' ? 24 * 1024 * 1024 : 1_500_000;
+    if (!sync && !syncingPdf && !threadId && !creating) fail('ERR_ROUTE', 'Unknown API endpoint', 404);
+    const limit = syncingPdf ? 24 * 1024 * 1024 : 1_500_000;
     const body = ['POST', 'PATCH'].includes(method) ? await readBody(request, limit) : {};
     const activating = method === 'PATCH' && /^\/api\/comments\/[^/]+$/.test(pathname) &&
       ['open', 'accepted'].includes(body.status);
@@ -138,15 +143,12 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
         : await readState(db, {includePaper: true});
       const before = structuredClone(state.comments);
       let result;
-      if (syncing) {
-        if (pathname === '/api/sync/pdf') {
-          result = await preparePdf(db, body, state);
-          result.entries = [{ ts: new Date().toISOString(), actor: { type: 'user', name: user.username },
-            action: 'sync_pdf', title: 'PDF updated', hash: result.data.hash }];
-        } else {
-          const sync = pathname === '/api/sync/paper' ? syncPaper : syncComments;
-          result = await sync(db, state, body, state.document ? JSON.parse(state.document) : emptyPaper, user);
-        }
+      if (syncingPdf) {
+        result = await preparePdf(db, body, state);
+        result.entries = [{ ts: new Date().toISOString(), actor: { type: 'user', name: user.username },
+          action: 'sync_pdf', title: 'PDF updated', hash: result.data.hash }];
+      } else if (sync) {
+        result = await sync(db, state, body, state.document ? JSON.parse(state.document) : emptyPaper, user);
       } else {
         result = mutate({ method, pathname, body, user, state });
         const item = result.data.comment;
@@ -164,6 +166,8 @@ export function createApp({ seedPaper, seedComments = [], staticAsset = () => nu
       if (await commit(db, state, writes, result.entries)) {
         return json({ ok: true, ...result.data, version: state.version + 1 }, result.status ?? 200);
       }
+      // Never replay a deliberate range change against a different revision or restored snapshot.
+      if (sync === reanchorComment) break;
     }
     fail('ERR_REVISION_CONFLICT', 'Reviews changed concurrently. Try again.', 409);
   }

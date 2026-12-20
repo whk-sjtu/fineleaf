@@ -361,6 +361,13 @@ def main():
     pdf.add_argument("--layout", choices=["auto", "single", "double"], default="auto")
     pdf.add_argument("--map", type=Path, help="use a previously built map")
     commands.add_parser("push-comments", help="publish review comments").add_argument("file", type=Path)
+    reanchor = commands.add_parser("reanchor", help="move an existing thread's highlight without editing its messages")
+    reanchor.add_argument("comment_id")
+    reanchor.add_argument("--block-id", required=True, help="first block of the new selection")
+    reanchor.add_argument("--end-block-id", help="last block (omit for a single block)")
+    reanchor.add_argument("--quote", required=True, help="exact normalized text, with a newline between blocks")
+    reanchor.add_argument("--offset", type=int, help="zero-based UTF-16 start offset for repeated text")
+    reanchor.add_argument("--expected-version", type=int, help="fail if the version from pull has changed")
     reply = commands.add_parser("reply", help="reply to a thread as a review agent")
     reply.add_argument("comment_id")
     reply.add_argument("--text", required=True)
@@ -458,6 +465,18 @@ def main():
         value = read_json(args.file)
         result = client.request("/api/sync/comments", {"comments": value if isinstance(value, list) else value["comments"]})
         print(f"Version {result['version']} · {result['updated']} comments updated")
+    elif args.command == "reanchor":
+        body = {"id": args.comment_id, "blockId": args.block_id, "anchorExact": args.quote}
+        if args.end_block_id is not None:
+            body["endBlockId"] = args.end_block_id
+        if args.offset is not None:
+            body["anchorOffset"] = args.offset
+        if args.expected_version is not None:
+            body["expectedVersion"] = args.expected_version
+        result = client.request("/api/sync/reanchor", body)
+        comment = result["comment"]
+        change = "Reanchored" if result["changed"] else "Unchanged"
+        print(f"Version {result['version']} · {change} {comment['id']} · {comment['status']}")
     elif args.command == "reply":
         path = "/api/comments/" + urllib.parse.quote(args.comment_id, safe="") + "/replies"
         author = {"type": "ai", "name": os.environ.get("FINELEAF_AGENT_NAME") or "AI Reviewer",

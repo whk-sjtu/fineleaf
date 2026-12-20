@@ -30,7 +30,7 @@ function requireResolution(user) {
   if (!canResolveThreads(user.role)) fail('ERR_FORBIDDEN', 'Author or owner access is required to change thread status', 403);
 }
 
-function clearAcceptance(comment, status) {
+export function clearAcceptance(comment, status) {
   Object.assign(comment, { status, acceptedSource: null, acceptedBy: null, acceptedAt: null });
 }
 
@@ -104,6 +104,11 @@ export function mutate({ method, pathname, body, user, state }) {
       if (body.status !== undefined) {
         if (!statuses.includes(body.status)) fail('ERR_STATUS', 'Invalid comment status');
         if (body.status === 'accepted') {
+          // The thread may have moved since the reviewer saw its proposed replacement.
+          if (body.expectedAnchor && ['blockId', 'endBlockId', 'anchorExact', 'anchorOffset', 'anchorStatus']
+            .some(key => body.expectedAnchor[key] !== target[key])) {
+            fail('ERR_ANCHOR_CHANGED', 'The highlight changed. Review the new range before accepting.', 409);
+          }
           const source = body.acceptedSource ?? 'root';
           const proposal = source === 'root' ? target : target.replies.find(r => r.id === source);
           if (!proposal?.suggestion?.trim()) fail('ERR_NO_SUGGESTION', 'The selected message has no suggestion');

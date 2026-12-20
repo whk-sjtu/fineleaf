@@ -4,7 +4,7 @@ import { describe, locate } from './anchors.mjs';
 import { paperBlocks, validId } from './paper.mjs';
 
 import { fail, sha256 } from './http.mjs';
-import { aiAuthor, invalidateAcceptance } from './mutate.mjs';
+import { aiAuthor, clearAcceptance, invalidateAcceptance } from './mutate.mjs';
 
 const invalid = message => fail('ERR_SYNC_INPUT', message);
 
@@ -41,6 +41,77 @@ export function checkOverlap(blocks, comment, comments) {
     }
   }
   attach(comment, match);
+  return match;
+}
+
+function invalidateMovedAcceptance(blocks, previous, next, match) {
+  if (next.status !== 'accepted') return;
+  const old = previous.anchorStatus !== 'orphaned' && matchHere(blocks, previous);
+  if (!old || !match || old.id !== match.id || old.endBlockId !== match.endBlockId ||
+      old.start !== match.start || old.end !== match.end) clearAcceptance(next, 'open');
+}
+
+function anchorSummary(comment) {
+  const {blockId, endBlockId, anchorOffset, anchorStatus, status} = comment;
+  const exact = comment.anchorExact || comment.quote || '';
+  return {blockId, endBlockId, anchorOffset, anchorStatus, status, length: exact.length, quote: exact.slice(0, 100)};
+}
+
+const rangeFields = new Set(['id', 'blockId', 'endBlockId', 'anchorExact', 'quote', 'anchorOffset',
+  'prefix', 'suffix', 'expectedVersion']);
+
+function sectionLabels(paper, blockId) {
+  const block = paper.blocks.find(b => b.id === blockId);
+  if (block?.type === 'abstract') return {section: 'Abstract', subsection: 'Abstract'};
+  // Both parsers store heading IDs. The notes and TOC use the printed numbers.
+  const label = id => typeof id === 'string' ? paper.blocks.find(b => b.id === id)?.number ?? id : '';
+  const section = label(block?.section);
+  return {section, subsection: block?.subsection ? label(block.subsection) : section};
+}
+
+export function reanchorComment(db, state, body, paper, user) {
+  for (const key of Object.keys(body)) {
+    if (!rangeFields.has(key)) invalid('Cannot change field when reanchoring: ' + key);
+  }
+  const {id, blockId, endBlockId, anchorOffset, prefix, suffix, expectedVersion} = body;
+  const exact = 'anchorExact' in body ? body.anchorExact : body.quote;
+  if (!validId(id) || !validId(blockId) || (endBlockId !== undefined && !validId(endBlockId))) {
+    invalid('Invalid comment or block ID');
+  }
+  if (typeof exact !== 'string' || !exact.trim() || exact.length > 20_000 ||
+      ('quote' in body && body.quote !== exact)) invalid('Supply the exact selected text');
+  if (anchorOffset !== undefined && (!Number.isSafeInteger(anchorOffset) || anchorOffset < 0)) invalid('Invalid anchorOffset');
+  for (const context of [prefix, suffix]) {
+    if (context !== undefined && (typeof context !== 'string' || context.length > 48)) invalid('Invalid anchor context');
+  }
+  if (expectedVersion !== undefined) {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) invalid('Invalid expectedVersion');
+    if (expectedVersion !== state.version) fail('ERR_REVISION_CONFLICT', 'Reviews changed. Pull again.', 409);
+  }
+  const index = state.comments.findIndex(c => c.id === id);
+  const target = state.comments[index];
+  if (!target) fail('ERR_COMMENT_NOT_FOUND', 'Comment not found', 404);
+
+  // Resolve a fresh selection. Old context could silently pick the wrong occurrence.
+  const blocks = paperBlocks(paper, {legacyFigures: true});
+  const selection = {id, blockId, endBlockId, anchorExact: exact, anchorOffset, prefix, suffix};
+  const match = checkOverlap(blocks, selection, state.comments);
+  if ((anchorOffset !== undefined && anchorOffset !== match.start) ||
+      (prefix && !selection.prefix.endsWith(prefix)) || (suffix && !selection.suffix.startsWith(suffix))) {
+    fail('ERR_ANCHOR_CHANGED', 'The supplied offset or context does not match the selection.', 409);
+  }
+  const next = {...target, ...selection, ...sectionLabels(paper, blockId)};
+  if (!selection.endBlockId) delete next.endBlockId;
+  invalidateMovedAcceptance(blocks, target, next, match);
+  const changed = JSON.stringify(next) !== JSON.stringify(target);
+  const entries = [];
+  if (changed) {
+    entries.push({ts: new Date().toISOString(), actor: {type: user.sync ? 'ai' : 'user', id: user.actorId, name: user.username},
+      action: 'reanchor_comment', commentId: id, title: next.title, subsection: next.subsection,
+      before: anchorSummary(target), after: anchorSummary(next)});
+    state.comments[index] = next;
+  }
+  return {statements: [], entries, data: {comment: next, changed}};
 }
 
 export async function syncPaper(db, state, body, previousPaper, user) {
@@ -144,6 +215,7 @@ export async function syncComments(db, state, body, paper, user) {
       if (Number.isSafeInteger(input.anchorOffset)) root.anchorOffset = input.anchorOffset;
       const match = matchHere(blocks,root) || locate(blocks,root);
       attach(root,match);
+      if (target) invalidateMovedAcceptance(blocks, target, root, match);
       if (match && root.status !== 'dismissed') checkOverlap(blocks,root,state.comments);
     }
     if (target && JSON.stringify(root) === JSON.stringify(target)) continue;

@@ -196,6 +196,7 @@
   "fail_flush": "同步失败",
   "apply_comment": "已应用修改",
   "sync_comment": "已同步批注",
+  "reanchor_comment": "已调整批注高亮范围",
   "accept_suggestion": "已接受建议",
   "unaccept_suggestion": "已撤销接受",
   "dismiss_comment": "已忽略批注",

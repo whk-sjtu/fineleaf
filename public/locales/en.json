@@ -196,6 +196,7 @@
   "fail_flush": "Flush failed",
   "apply_comment": "Change applied",
   "sync_comment": "Note synced",
+  "reanchor_comment": "Highlight range changed",
   "accept_suggestion": "Suggestion accepted",
   "unaccept_suggestion": "Acceptance undone",
   "dismiss_comment": "Note dismissed",

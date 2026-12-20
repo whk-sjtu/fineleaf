@@ -783,7 +783,7 @@ for (const mode of ['passcode', 'accounts']) {
     }
     for (const user of [author, reviewer]) {
       for (const [endpoint, body] of [[accountPath], [sharePath], ['/api/db/export'], ['/api/db/import', {}],
-        ['/api/sync/paper', {}], ['/api/sync/comments', {}], ['/api/sync/pdf', {}]]) {
+        ['/api/sync/paper', {}], ['/api/sync/reanchor', {}], ['/api/sync/comments', {}], ['/api/sync/pdf', {}]]) {
         await expect(await call(endpoint, { body, token: user.token }), 403, 'ERR_FORBIDDEN');
       }
       await expect(await call(replies, { body: { text: 'AI', author: { type: 'ai' } }, token: user.token }),
@@ -924,6 +924,132 @@ test('Comments reserve each block segment and keep their endpoints after paper s
   const {comment: movedAdjacent} = await expect(await call('/api/comments/' + adjacent.id, {token}));
   assert.equal(movedAdjacent.blockId, 'new-2');
   assert.equal(Object.hasOwn(movedAdjacent, 'endBlockId'), false);
+});
+
+const reanchor = '/api/sync/reanchor';
+
+test('Reanchoring keeps human messages and timestamps, reopens changed replacements and survives restore', async t => {
+  const {call, sync} = fixture(t, 'passcode', passcodes);
+  const {token} = await loginAs(call, {username: 'Reader', passcode: passcodes.AUTH_PASSCODE_REVIEWER});
+  const {comment: created} = await expect(await call('/api/comments', {token, body: anchored('Gamma', {
+    suggestion: 'Human proposal', title: 'Please expand', category: 'Style', severity: 'major',
+  })}), 201);
+  const id = created.id, path = '/api/comments/' + id;
+  const {reply} = await expect(await sync(path + '/replies', {body: {
+    text: 'Consider this', suggestion: 'Revised passage', author: {type: 'ai', name: 'Reviewer'},
+  }}), 201);
+  const accept = source => sync(path, patch({status: 'accepted', acceptedSource: source})).then(r => expect(r));
+  const {comment: original, version} = await accept(reply.id);
+  const single = {id, blockId: 'p-1', quote: 'Gamma survives.'};
+  const update = body => sync(reanchor, {body}).then(r => expect(r));
+  const expanded = await update({...single, expectedVersion: version});
+  assert.equal(expanded.version, version + 1);
+  assert.equal(expanded.changed, true);
+  const text = paper.blocks[0].html;
+  assert.deepEqual(expanded.comment, {...original, ...describe(text, text.indexOf('Gamma'), text.length),
+    status: 'open', acceptedSource: null, acceptedAt: null, acceptedBy: null});
+  await expect(await sync(path, patch({status: 'accepted', acceptedSource: reply.id, expectedAnchor: original})),
+    409, 'ERR_HIGHLIGHT_CHANGED');
+  const accepted = await accept('root');
+  assert.deepEqual(await update(single), {...accepted, changed: false});
+  const exact = 'Gamma survives.\nAnother';
+  const span = await update({id, blockId: 'p-1', endBlockId: 'p-2', anchorExact: exact});
+  assert.equal(span.version, accepted.version + 1);
+  const reopened = {...expanded.comment, updatedAt: accepted.comment.updatedAt};
+  assert.deepEqual(span.comment, {...reopened, endBlockId: 'p-2',
+    ...describe(text + '\nAnother paragraph.', text.indexOf('Gamma'), text.indexOf('Gamma') + exact.length)});
+  const snapshot = await expect(await sync('/api/db/export'));
+  const dest = fixture(t, 'none');
+  await expect(await dest.sync('/api/db/import', {body: snapshot}));
+  assert.deepEqual(await expect(await dest.sync('/api/db/export')), snapshot);
+  const narrowed = await expect(await dest.sync(reanchor, {body: {id, blockId: 'p-2', quote: 'Another'}}));
+  assert.deepEqual(narrowed.comment, {...reopened, blockId: 'p-2', ...describe('Another paragraph.', 0, 7)});
+  assert.deepEqual((await expect(await dest.sync(path))).comment, narrowed.comment);
+  const {entries} = await expect(await dest.sync('/api/history'));
+  const changes = entries.filter(e => e.action === 'reanchor_comment');
+  assert.equal(changes.length, 3);
+  assert.equal(changes[0].commentId, id);
+  assert.deepEqual(changes[0].actor, {type: 'ai', id: 'sync:Fixture Agent', name: 'Fixture Agent'});
+  assert.equal(changes[0].before.endBlockId, 'p-2');
+  assert.equal(changes[0].before.quote, exact);
+  assert.equal(changes[0].after.blockId, 'p-2');
+  assert.equal(changes[0].after.quote, 'Another');
+  assert.equal(changes[2].before.status, 'accepted');
+  assert.equal(changes[2].after.status, 'open');
+});
+
+test('Range sync rejects message edits, stale revisions, ambiguous or invalid selections and overlaps atomically', async t => {
+  const {call, sync} = fixture(t, 'none');
+  const token = await guest(call);
+  const create = async body => (await expect(await call('/api/comments', {token, body}), 201)).comment;
+  const {id} = await create(anchored('Alpha'));
+  const other = await create(anchored('paragraph', {blockId: 'p-2'}));
+  const input = {id, blockId: 'p-1', quote: 'Alpha sentence'};
+  const move = fields => sync(reanchor, {body: {...input, ...fields}});
+  const before = await expect(await sync('/api/db/export'));
+  await expect(await call(reanchor, {body: input}), 401, 'ERR_UNAUTHORIZED');
+  await expect(await sync('/api/sync/comments', {body: {comments: [input]}}), 400, 'ERR_SYNC_INPUT');
+  for (const field of ['comment', 'suggestion', 'author', 'replies', 'status', 'title', 'createdAt', 'section']) {
+    await expect(await move({[field]: 'forbidden'}), 400, 'ERR_SYNC_INPUT');
+  }
+  for (const bad of [{quote: '  '}, {anchorExact: 'Beta'}, {anchorOffset: -1}, {prefix: 0},
+    {endBlockId: null}, {expectedVersion: '1'}]) {
+    await expect(await move(bad), 400, 'ERR_SYNC_INPUT');
+  }
+  await expect(await move({id: 'missing'}), 404, 'ERR_COMMENT_NOT_FOUND');
+  await expect(await move({expectedVersion: before.revision - 1}), 409, 'ERR_REVISION_CONFLICT');
+  await expect(await move({quote: 'sentence'}), 409, 'ERR_ANCHOR_AMBIGUOUS');
+  for (const bad of [{quote: 'absent'}, {blockId: 'missing'}, {quote: 'Another'},
+    {anchorOffset: 1}, {suffix: 'wrong'}, {endBlockId: 'p-2'}, {blockId: 'p-2', endBlockId: 'p-1'},
+    {endBlockId: 'fn-1', quote: 'Gamma survives.\nAnother paragraph.\nFootnote'}]) {
+    await expect(await move(bad), 409, 'ERR_ANCHOR_CHANGED');
+  }
+  const span = {quote: 'Gamma survives.\nAnother paragraph', endBlockId: 'p-2'};
+  assert.equal((await expect(await move(span), 409, 'ERR_OVERLAP')).commentId, other.id);
+  assert.deepEqual(await expect(await sync('/api/db/export')), before);
+  await expect(await sync('/api/comments/' + other.id, patch({status: 'dismissed'})));
+  await expect(await move(span));
+  await expect(await sync('/api/comments/' + other.id, patch({status: 'open'})), 409, 'ERR_OVERLAP');
+  await expect(await sync('/api/sync/paper', {body: {paper_data: paper, appliedCommentIds: [id]}}));
+  await expect(await move({}), 404, 'ERR_COMMENT_NOT_FOUND');
+});
+
+test('An explicit range can repair an orphan, disambiguate repeated text and refresh heading labels', async t => {
+  const heading = (id, type, number) => ({id, type, number, anchor: id, title: 'Title', plain_title: 'Title'});
+  const doc = {...paper, blocks: [heading('sec', 'section', '2'), heading('sub', 'subsection', '2.1'),
+    {...paper.blocks[0], section: 'sec', subsection: 'sub'}]};
+  const {sync} = fixture(t, 'none', {}, {seedPaper: doc, seedComments: [
+    {id: 'ai', ...anchored('Old', {suggestion: 'New', anchorStatus: 'orphaned'})},
+  ]});
+  const input = {id: 'ai', blockId: 'p-1', quote: 'sentence'};
+  const move = fields => sync(reanchor, {body: {...input, ...fields}}).then(r => expect(r));
+  const {comment} = await move({prefix: 'Beta '});
+  assert.equal(comment.section, '2');
+  assert.equal(comment.subsection, '2.1');
+  assert.equal(comment.anchorStatus, 'anchored');
+  assert.equal(comment.anchorOffset, paper.blocks[0].html.lastIndexOf('sentence'));
+  assert.equal(comment.quote, input.quote);
+  await expect(await sync('/api/comments/ai', patch({status: 'accepted'})));
+  const moved = (await move({anchorOffset: 6})).comment;
+  assert.equal(moved.anchorOffset, 6);
+  assert.equal(moved.status, 'open');
+  await expect(await sync('/api/comments/ai', patch({status: 'accepted'})));
+  await expect(await sync('/api/sync/comments', {body: {comments: [{id: 'ai', anchorExact: 'Beta'}]}}));
+  assert.equal((await expect(await sync('/api/comments/ai'))).comment.status, 'open');
+});
+
+test('Competing reanchors from one revision commit one range and one audit entry', async t => {
+  const {sync} = fixture(t, 'none');
+  const {comment, version} = await expect(await sync('/api/comments', {body: anchored('Alpha')}), 201);
+  const requests = await Promise.all(['Beta', 'Gamma'].map(quote => sync(reanchor, {body: {
+    id: comment.id, blockId: 'p-1', quote, expectedVersion: version,
+  }})));
+  const winner = await expect(requests.find(r => r.ok));
+  await expect(requests.find(r => !r.ok), 409, 'ERR_REVISION_CONFLICT');
+  const state = await expect(await sync('/api/state'));
+  assert.equal(state.version, version + 1);
+  assert.deepEqual(state.comments, [winner.comment]);
+  assert.deepEqual((await expect(await sync('/api/history'))).entries.map(e => e.action), ['reanchor_comment', 'create_comment']);
 });
 
 test('Comment sync can add and clear a multi-block endpoint', async t => {
@@ -1278,6 +1404,14 @@ test('Built Worker serves bundled assets and runs the same core against a D1-com
   const post = (action, body) => worker.fetch(new Request('https://worker.test/api/sync/' + action, {
     method: 'POST', headers: {'X-Sync-Key': env.SYNC_API_KEY}, body: JSON.stringify(body),
   }), env);
+  await expect(await post('paper', {paper_data: paper}));
+  const {comment, version} = await expect(await worker.fetch(new Request('https://worker.test/api/comments', {
+    method: 'POST', headers: {Authorization: 'Bearer ' + token}, body: JSON.stringify(anchored('Gamma')),
+  }), env), 201);
+  const moved = await expect(await post('reanchor', {id: comment.id, blockId: 'p-1', endBlockId: 'p-2',
+    anchorExact: 'Gamma survives.\nAnother', expectedVersion: version}));
+  assert.equal(moved.comment.endBlockId, 'p-2');
+  assert.deepEqual(moved.comment.author, comment.author);
   const bytes = Buffer.from('<svg/>'), hash = createHash('sha256').update(bytes).digest('hex');
   await expect(await post('figures', {hash, data: bytes.toString('base64')}));
   await expect(await post('paper', {paper_data: {...paper, blocks: [{id: 'plot', type: 'figure',

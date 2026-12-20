@@ -1182,6 +1182,7 @@ import { initializeTheme } from './theme.mjs';
   }
 
   function reportWriteFailure(error) {
+    if (error.code === 'ERR_ANCHOR_CHANGED' || error.code === 'ERR_HIGHLIGHT_CHANGED') startPolling(0);
     if (error.code === 'ERR_NETWORK') {
       startPolling(0);
       return toast('saveUnconfirmed');
@@ -1302,6 +1303,11 @@ import { initializeTheme } from './theme.mjs';
     if (moved || previous.status !== next.status ||
         getActiveAcceptedInfo(previous)?.text !== getActiveAcceptedInfo(next)?.text) {
       reanchorBlocks([...commentBlockIds(previous), ...commentBlockIds(next)]);
+      viewer.schedule();
+      if (moved && next && editorCtx?.commentId === id) {
+        editorCtx.quote = next.quote;
+        renderEditorQuote(next.quote);
+      }
     } else {
       if (resolvedOffsets.has(previous)) resolvedOffsets.set(next, resolvedOffsets.get(previous));
       if (resolvedAnchors.has(previous)) resolvedAnchors.set(next, resolvedAnchors.get(previous));
@@ -2162,10 +2168,13 @@ import { initializeTheme } from './theme.mjs';
         const src = btn.dataset.acceptSource;
         const already = c.status === 'accepted' && c.acceptedSource === src;
         const body = already ? {status: 'open'} : {status: 'accepted', acceptedSource: src};
+        const {blockId, endBlockId, anchorExact, anchorOffset, anchorStatus} = c;
+        const expectedAnchor = {blockId, endBlockId, anchorExact, anchorOffset, anchorStatus};
         const now = new Date().toISOString();
         await saveOptimistically(c, {...c, ...body, acceptedSource: already ? null : src,
           acceptedBy: already ? null : auth.currentUser, acceptedAt: already ? null : now, updatedAt: now},
-          `./api/comments/${encodeURIComponent(c.id)}`, 'PATCH', body, already ? 'previewUndone' : 'previewAccepted');
+          `./api/comments/${encodeURIComponent(c.id)}`, 'PATCH', already ? body : {...body, expectedAnchor},
+          already ? 'previewUndone' : 'previewAccepted');
       });
     });
 
@@ -2359,6 +2368,11 @@ import { initializeTheme } from './theme.mjs';
     editorOverlay.classList.remove('with-thread');
   }
 
+  function renderEditorQuote(quote) {
+    $('ed-sec-quote').hidden = !quote;
+    $('ed-quote-text').innerHTML = quote ? `“${renderLatexInlineText(quote)}”` : '';
+  }
+
   function openEditor(ctx) {
     if (editorCtx?.recovered) {
       recoveredDrafts.unshift({...editorCtx, title: $('ed-title').value,
@@ -2381,13 +2395,8 @@ import { initializeTheme } from './theme.mjs';
     bindTranslation($('editor-win-title'), '', ctx.mode);
     bindTranslation($('editor-submit'), '', ctx.mode.startsWith('edit_') ? 'save' : 'publish');
 
-    if (ctx.quote) {
-      $('ed-sec-quote').hidden = false;
-      $('ed-sec-quote').open = true;
-      $('ed-quote-text').innerHTML = `“${renderLatexInlineText(ctx.quote)}”`;
-    } else {
-      $('ed-sec-quote').hidden = true;
-    }
+    renderEditorQuote(ctx.quote);
+    $('ed-sec-quote').open = true;
 
     $('ed-sec-meta').hidden = isReply;
     if (!isReply) {

@@ -351,6 +351,42 @@ A complete first paragraph exercises publication through the combined command li
         self.run_cli("db-import", snapshot)
         self.assertEqual(self.read_api("/api/state")["comments"], status["comments"])
 
+    def test_reanchor_human_thread_against_live_node(self):
+        self.env["SYNC_API_KEY"] = "cli-fixture-sync-key"
+        self.start("none")
+        paper = self.root / "paper.json"
+        paper.write_text(json.dumps({"title": "Fixture", "authors": "", "affiliation": "", "blocks": [
+            {"id": "p1", "type": "paragraph", "html": "One line. Another line."},
+            {"id": "p2", "type": "paragraph", "html": "A second paragraph."},
+        ]}))
+        self.run_cli("push-paper", "--paper", paper)
+        token = self.post_api("/api/auth/guest", {})["token"]
+        created = self.post_api("/api/comments", {"blockId": "p1", "quote": "One", "comment": "Expand"}, token)
+        comment = created["comment"]
+        command = ("reanchor", comment["id"], "--block-id", "p1", "--quote")
+        exact = "One line. Another line.\nA second"
+        result = self.run_cli(*command, exact, "--end-block-id", "p2", "--expected-version", created["version"])
+        self.assertIn("Reanchored " + comment["id"], result.stdout)
+        moved = self.read_api("/api/state")["comments"][0]
+        self.assertEqual(moved["quote"], exact)
+        self.assertEqual(moved["endBlockId"], "p2")
+        self.assertEqual(moved["author"], comment["author"])
+        for args, code in [
+            (("One", "--expected-version", created["version"]), "ERR_REVISION_CONFLICT"),
+            (("line",), "Use --offset"),
+            (("line", "--offset", "999"), "--offset does not match any occurrence"),
+            (("missing",), "ERR_ANCHOR_CHANGED"),
+            (("One", "--offset", "-1"), "Invalid anchorOffset"),
+        ]:
+            self.assertIn(code, self.run_cli(*command, *args, success=False).stderr)
+        self.assertEqual(self.read_api("/api/state")["comments"][0], moved)
+        self.run_cli(*command, "line", "--offset", "4")
+        narrowed = self.read_api("/api/state")["comments"][0]
+        self.assertNotIn("endBlockId", narrowed)
+        self.assertEqual(narrowed["anchorOffset"], 4)
+        self.assertEqual(narrowed["comment"], "Expand")
+        self.assertIn("Unchanged", self.run_cli(*command, "line", "--offset", "4").stdout)
+
     def test_push_prebuilt_figures_and_restore_against_live_node(self):
         self.env["SYNC_API_KEY"] = "fixture-key"
         self.start("none", self.root / "empty-server-figures")

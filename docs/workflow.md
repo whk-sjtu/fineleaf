@@ -6,7 +6,7 @@ Fineleaf bridges **collaborative web review** and **local LaTeX compilation** wi
 
 ## 1. Anatomy of a Thread
 
-Each annotation in Fineleaf is a self-contained revision thread anchored to an exact normalized character span inside a paper block (`blockId`, `anchorExact`, `prefix`, `suffix`, `anchorOffset`):
+Each annotation in Fineleaf is a self-contained revision thread anchored to an exact normalized character span in one or more paper blocks (`blockId`, `anchorExact`, `prefix`, `suffix`, `anchorOffset`):
 
 1. **Root Comment** (created by a human co-author or an AI review pass):
    - Optional short title
@@ -60,6 +60,25 @@ Unchanged blocks retain exact offsets; moved blocks re-locate via surrounding co
 `push-paper` also publishes each referenced PNG, JPEG, WebP, or SVG from the configured `figures_dir` (up to 12 MiB per file). With `--paper`, the default directory is `figures/` beside the JSON file. The CLI skips content that is already published or was staged in the last 24 hours. Readers see replacements on the next poll, even when the filename stays the same. Removing or renaming a figure releases its old synchronized copy when the new paper is published. A synchronized figure takes precedence over a bundled file with the same name. Other bundled figures keep their static URLs.
 
 If an upload is interrupted or another author publishes first, retry `push-paper`. The current paper stays readable until its replacement is ready. Figure URLs have the same public visibility as bundled figures. Database backups include the published figure bytes.
+
+### Adjust a highlight before proposing a replacement
+
+If a reviewer marked only a few words, expand the existing thread to cover the passage you intend to replace. Use the current paper's normalized text and the version from `pull`. The owner or an agent with the sync key can run either example below.
+
+```bash
+# Select one sentence, clearing any previous end block.
+python3 src/cli/fineleaf.py reanchor u-2f4a --block-id p1 \
+  --quote 'We recruited 30 participants.' --expected-version 12
+
+# For a longer passage, separate consecutive blocks with a literal newline.
+python3 src/cli/fineleaf.py reanchor u-2f4a --block-id p1 --end-block-id p2 \
+  --quote 'We recruited 30 participants.
+Each completed two trials.' --expected-version 12
+```
+
+Use `--offset` for repeated text, counting UTF-16 code units from zero in the first block. If the version changed, pull again and review the range before retrying. The server rejects missing, ambiguous or overlapping selections.
+
+`POST /api/sync/reanchor` accepts `id`, `blockId`, and `anchorExact` (or `quote`), plus optional `endBlockId`, `anchorOffset`, `prefix`, `suffix` and `expectedVersion`. It derives the remaining anchor fields from the paper and preserves the original messages, authors and timestamps. Changing the range reopens an accepted thread for review. Post a new proposal with `reply --suggestion` on the same thread.
 
 ### Owner-triggered sync
 

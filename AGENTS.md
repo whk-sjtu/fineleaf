@@ -113,6 +113,7 @@ Whenever the user says *"sync feedback"*, *"update paper from comments"*, or *"r
    ```
    Check the reported `orphaned` count. If any open thread became orphaned because surrounding text changed substantially, locate its new position and update or notify the user.
 5. **Post agent replies**:
+   If the requested replacement extends beyond the highlight, [adjust the range](docs/workflow.md#adjust-a-highlight-before-proposing-a-replacement) first with `reanchor <comment_id> --block-id <id> --quote <exact-text> --expected-version <version>`. Add `--end-block-id` for a cross-block selection. A changed range reopens an accepted thread. Keep the proposal in a reply.
    ```bash
    python3 src/cli/fineleaf.py reply <comment_id> --text "..." --suggestion "..."
    ```

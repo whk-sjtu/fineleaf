@@ -7,6 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { paperBlocks } from '../src/core/paper.mjs';
 import { startServer } from '../src/adapters/node.mjs';
 import { launchChromium, serveSite, site, sitePrefix } from '../demo/browser.mjs';
 import { AI_PROVIDERS, AVATAR_TONE_COUNT } from '../public/avatars.mjs';
@@ -1559,6 +1560,59 @@ async function postNote(page, selector, phrase, title, suggestion, {waitForSave 
   return card;
 }
 
+async function checkReanchorPolling() {
+  const server = await live('none');
+  try {
+    const origin = address(server);
+    await upload(origin);
+    await checkedPage(async page => {
+      await page.goto(origin + '/?lang=en&panes=pdf,text,comments');
+      const thread = await postNote(page, plainBlock, plainPhrase, 'Widen this highlight', 'Replacement passage.');
+      const id = await thread.getAttribute('data-comment-id');
+      const blocks = paperBlocks(paper);
+      const first = blocks.find(b => b.id === 'p-sec-1-3'), last = blocks.find(b => b.id === 'p-sec-1-4');
+      const marks = page.locator('#paper-body mark[data-comment-id="' + id + '"]');
+      const lastBlock = page.locator('#paper-body [data-block-id="' + last.id + '"]');
+      const overlay = page.locator('.pdf-highlight[data-block-id="' + last.id + '"]').first();
+      async function move(blockId, anchorExact, endBlockId) {
+        const response = await page.request.post(origin + '/api/sync/reanchor', {
+          headers: {'X-Sync-Key': syncKey}, data: {id, blockId, anchorExact, endBlockId},
+        });
+        assert.equal(response.status(), 200, await response.text());
+      }
+      await thread.locator('[data-act-reply]').first().click();
+      await thread.locator('[name=text]').fill('Unsent draft');
+      await thread.locator('[data-expand-reply]').click();
+      const expanded = first.text.slice(0, 48);
+      await move(first.id, expanded);
+      await page.locator('#ed-quote-text').filter({hasText: expanded}).waitFor();
+      assert.equal(await page.locator('#ed-instruction').inputValue(), 'Unsent draft');
+      assert.deepEqual(await marks.allTextContents(), [expanded]);
+      await page.locator('#editor-cancel').click();
+
+      await move(first.id, first.text + '\n' + last.text, last.id);
+      await lastBlock.locator('mark').first().waitFor();
+      assert.equal((await marks.allTextContents()).join(''), first.text + last.text);
+      await thread.locator('.cc-title').click();
+      await overlay.waitFor();
+      await thread.locator('[data-accept-source="root"]').click();
+      await lastBlock.waitFor({state: 'hidden'});
+      await overlay.waitFor({state: 'detached'});
+      await thread.and(page.locator(':not([aria-busy])')).waitFor();
+
+      await move(last.id, 'In this work');
+      await lastBlock.locator('mark').filter({hasText: 'In this work'}).waitFor();
+      assert.deepEqual(await marks.allTextContents(), ['In this work']);
+      assert.equal(await page.locator('#paper-body .ann-accepted, #paper-body [data-replaced-by]').count(), 0);
+      assert.equal(await page.locator(plainBlock).textContent(), first.text);
+      await overlay.waitFor();
+    }, {viewport: {width: 1680, height: 1100}});
+    console.log('PASS live reanchor polling, draft preservation, acceptance reset and PDF overlays');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
 async function checkDelayedThreadWrites() {
   const server = await live('none');
   try {
@@ -2011,6 +2065,7 @@ try {
     assert.ok(reply.suggestion);
   }
 
+  await checkReanchorPolling();
   await checkReviewWorkflows({live, address, checkedPage, postNote, syncKey});
   await checkDelayedThreadWrites();
   await checkMultiBlockPreviews();

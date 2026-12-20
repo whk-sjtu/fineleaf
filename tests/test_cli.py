@@ -374,6 +374,7 @@ A complete first paragraph exercises publication through the combined command li
         for args, code in [
             (("One", "--expected-version", created["version"]), "ERR_REVISION_CONFLICT"),
             (("line",), "Use --offset"),
+            (("line", "--offset", "999"), "--offset does not match any occurrence"),
             (("missing",), "ERR_ANCHOR_CHANGED"),
             (("One", "--offset", "-1"), "Invalid anchorOffset"),
         ]:

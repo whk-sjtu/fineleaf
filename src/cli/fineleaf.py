@@ -167,7 +167,10 @@ class Client:
             if path == "/api/sync/figures" and error.code == 404 and code == "ERR_ROUTE":
                 raise ValueError("Upgrade the Fineleaf server to publish figures.") from error
             if path == "/api/sync/reanchor" and code == "ERR_ANCHOR_AMBIGUOUS":
-                message = "The quote occurs more than once. Use --offset with its zero-based UTF-16 start position."
+                if "anchorOffset" in body:
+                    message = "The supplied --offset does not match any occurrence. Check the zero-based UTF-16 position."
+                else:
+                    message = "The quote occurs more than once. Use --offset with its zero-based UTF-16 start position."
             raise ValueError(f"HTTP {error.code}: {message}" + (f" ({code})" if code else "")) from error
 
 
